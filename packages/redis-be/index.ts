@@ -28,6 +28,8 @@ const STREAM_NAME = "avadhi:website";
 
 async function xAdd({ url, id }: WebsiteEvent) {
   try {
+    console.log('xAdd',{ url, id });
+    
     console.log(`Adding to stream: url=${url}, id=${id}`);
     const entryId = await client.xAdd(STREAM_NAME, '*', { url, id });
     console.log(`Added entry ID: ${entryId}`);
@@ -39,10 +41,14 @@ async function xAdd({ url, id }: WebsiteEvent) {
 
 export async function xAddBulk(websites: WebsiteEvent[]) {
   await Promise.all(
-    websites.map(website => xAdd({
-      url: website.url,
-      id: website.id,
-    }))
+    // @ts-ignore
+    ( () => {
+      console.log('xAddBulk',websites);
+      return websites.map(website => xAdd({
+        url: website.url,
+        id: website.id,
+      }))
+    })()
   );
 }
 
