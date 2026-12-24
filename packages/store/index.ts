@@ -8,8 +8,6 @@ if (!process.env.DATABASE_URL) {
   console.log('Using default DATABASE_URL for local development');
 }
 
-console.log('DATABASE_URL:', process.env.DATABASE_URL);
-
 export const prismaClient = new PrismaClient({
   log: process.env.NODE_ENV === 'development' ? ['query', 'error'] : ['error'],
 });
