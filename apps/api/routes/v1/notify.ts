@@ -18,10 +18,21 @@ notifyRouter.post("/sms",nextAuthSessionAuth, async (req, res) => {
   }
 });
 
+// Only the worker calls this. It proves itself with NOTIFY_SECRET, so the route
+// cannot be used by anyone else to send mail. Without a secret configured it
+// stays open on a development machine and closed in production.
+const NOTIFY_SECRET = process.env.NOTIFY_SECRET || "";
+
 notifyRouter.post("/email", async (req, res) => {
   try { 
-    // const user = req.user;
-    console.log(req.body,'req.body in notify/email');
+    const givenSecret = req.get("x-notify-secret") || "";
+    const allowed = NOTIFY_SECRET
+      ? givenSecret === NOTIFY_SECRET
+      : process.env.NODE_ENV !== "production";
+    if (!allowed) {
+      res.status(401).json({ message: "Not allowed" });
+      return;
+    }
 
     // Extract data from request body
     const { 
@@ -79,13 +90,18 @@ notifyRouter.post("/email", async (req, res) => {
     const html = generateDowntimeAlertHTML(emailData);
     const text = `Downtime Alert: ${emailData.service_name} is DOWN. Status: ${emailData.current_status} (${emailData.status_code}). Error: ${emailData.error_summary}. Detected at: ${emailData.detected_at}`;
 
-    // Send email to user if email exists, otherwise use fallback
-    const recipientEmail = userEmail;
-    console.log(`Sending alert email to: ${recipientEmail}`);
-    
-    await sendMail(recipientEmail, subject, text, html);
-    
-    // Return the HTML template as text for testing/preview
+    // A website whose owner has no address on file has nobody to alert.
+    if (!userEmail) {
+      res.status(200).json({ message: "No address to alert, nothing sent" });
+      return;
+    }
+
+    const sent = await sendMail(userEmail, subject, text, html);
+    if (!sent) {
+      res.status(502).json({ message: "Mail could not be sent" });
+      return;
+    }
+
     res.status(200).json({ 
       message: "Mail sent successfully",
     });
