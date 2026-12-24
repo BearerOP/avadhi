@@ -11,6 +11,7 @@ import Footer from "../components/core-ui/Footer";
 
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://avadhi.bearerop.in"),
   title: "Avadhi",
   description: "Get your website status in real-time and get notified when they are down.",
   icons: [
@@ -21,6 +22,33 @@ export const metadata: Metadata = {
       media: '(prefers-color-scheme: light)',
     },
   ],
+  openGraph: {
+    type: "website",
+    siteName: "Avadhi",
+    url: "/",
+    title: "Avadhi",
+    description: "Get your website status in real-time and get notified when they are down.",
+    images: [
+      {
+        url: "/og.jpg",
+        width: 1200,
+        height: 630,
+        type: "image/jpeg",
+        alt: "Avadhi: monitor website uptime and performance",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Avadhi",
+    description: "Get your website status in real-time and get notified when they are down.",
+    images: [
+      {
+        url: "/og.jpg",
+        alt: "Avadhi: monitor website uptime and performance",
+      },
+    ],
+  },
 };
 
 const fontSans = Poppins({
