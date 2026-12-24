@@ -21,6 +21,9 @@ notifyRouter.post("/sms",nextAuthSessionAuth, async (req, res) => {
 notifyRouter.post("/email", async (req, res) => {
   try { 
     // const user = req.user;
+    console.log(req.body,'req.body in notify/email');
+
+    // Extract data from request body
     const { 
       error, 
       currentStatus, 
@@ -39,27 +42,9 @@ notifyRouter.post("/email", async (req, res) => {
       incidentId,
       uptime24h,
       uptime30d,
-      notes
-    } = {
-      error: "Connection timeout after 30 seconds",
-      currentStatus: "DOWN",
-      statusCode: 503,
-      statusText: "Connection timeout",
-      region: "US-East",
-      website: "https://mywebsite.com",
-      detectedAt: new Date().toISOString(),
-      affectedTicks: "Homepage, API Health Check",
-      serviceName: "My Website",
-      checkName: "Homepage Health Check",
-      targetUrl: "https://mywebsite.com",
-      environment: "Production",
-      outageDuration: "5 minutes",
-      outageSeconds: 300,
-      incidentId: "INC-123456",
-      uptime24h: "99.2%",
-      uptime30d: "99.8%",
-      notes: "Our monitoring detected connectivity issues with the primary server. The team is investigating the root cause and will provide updates shortly."
-    }
+      notes,
+      userEmail
+    } = req.body;
 
     // const alertMail = await prismaClient.user.findUnique({
     //   where: {
@@ -94,12 +79,11 @@ notifyRouter.post("/email", async (req, res) => {
     const html = generateDowntimeAlertHTML(emailData);
     const text = `Downtime Alert: ${emailData.service_name} is DOWN. Status: ${emailData.current_status} (${emailData.status_code}). Error: ${emailData.error_summary}. Detected at: ${emailData.detected_at}`;
 
-    // Send email if user email exists
-    // if (alertMail?.email) {
-    //   await sendMail(alertMail.email, subject, text, html);
-    // }
-
-    await sendMail('work.ankit189@gmail.com', subject, text, html);
+    // Send email to user if email exists, otherwise use fallback
+    const recipientEmail = userEmail;
+    console.log(`Sending alert email to: ${recipientEmail}`);
+    
+    await sendMail(recipientEmail, subject, text, html);
     
     // Return the HTML template as text for testing/preview
     res.status(200).json({ 

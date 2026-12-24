@@ -207,5 +207,143 @@ export function generateDowntimeAlertHTML(data: Partial<DowntimeAlertData>): str
 </body>
 </html>`;
 
-  return template;
+  // return template;
+  return `<!doctype html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8">
+  <meta name="x-apple-disable-message-reformatting">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${defaults.service_name} is DOWN</title>
+  <style>
+    .preheader { display:none!important; visibility:hidden; opacity:0; color:transparent; height:0; width:0; overflow:hidden; mso-hide:all; }
+    @media only screen and (max-width: 600px) {
+      .container { width: 100% !important; }
+      .px { padding-left: 20px !important; padding-right: 20px !important; }
+      .stack { display: block !important; width: 100% !important; }
+      .hide-sm { display: none !important; }
+      .card-grid-item { padding: 12px 0 !important; }
+    }
+    /* Some dark-mode friendly defaults (supported by Apple Mail, iOS Mail, some Outlooks) */
+    @media (prefers-color-scheme: dark) {
+      body, .email-body, .container, .footer-container { background: #0f172a !important; color: #e2e8f0 !important; }
+      .card { background: #1a2233 !important; border-color: #3b4256 !important; }
+      .muted { color: #94a3b8 !important; }
+      .divider { border-color: #2d3647 !important; }
+      .link { color: #60a5fa !important; }
+    }
+  </style>
+</head>
+<body style="margin:0; padding:0; background:#f1f5f9;">
+  <div class="preheader">
+    ${defaults.service_name} is currently DOWN. Detected at ${defaults.detected_at} (${defaults.timezone}).
+  </div>
+
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#f1f5f9;">
+    <tr>
+      <td align="center" style="padding:24px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" class="container" style="width:600px; max-width:600px; background:#ffffff; border-radius:12px; font-family:Segoe UI, Roboto, Helvetica, Arial, sans-serif;">
+          <tr>
+            <td class="px" style="padding:24px 32px; text-align:center;">
+              <h1 style="margin:0; font-size:24px; font-weight:700; color:#ef4444;">
+                Service is DOWN
+              </h1>
+              <p class="muted" style="margin:8px 0 0; font-size:16px; color:#6b7280; line-height:1.4;">
+                <strong style="color:#ef4444;">${defaults.service_name}</strong> is experiencing an outage.
+              </p>
+            </td>
+          </tr>
+
+          <tr>
+            <td class="px" style="padding:0 32px 24px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:separate;">
+                <tr>
+                  <td style="padding:16px 20px; background:#f9fafb; border-radius:8px;">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                      <tr>
+                        <td class="stack" style="width:50%; padding-bottom:12px;">
+                          <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Incident ID</div>
+                          <div style="font-size:14px; font-weight:600; color:#111827;">#${defaults.incident_id}</div>
+                        </td>
+                        <td class="stack" style="width:50%; padding-bottom:12px;">
+                          <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Status</div>
+                          <div style="font-size:14px; font-weight:600; color:#ef4444;">${defaults.current_status} - ${defaults.status_code}</div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td class="stack" style="width:50%; padding-bottom:12px;">
+                          <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Detected At</div>
+                          <div style="font-size:14px; font-weight:600; color:#111827;">${defaults.detected_at} (${defaults.timezone})</div>
+                        </td>
+                        <td class="stack" style="width:50%; padding-bottom:12px;">
+                          <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Duration</div>
+                          <div style="font-size:14px; font-weight:600; color:#111827;">${defaults.outage_duration_human}</div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td class="stack" style="width:50%; padding-bottom:12px;">
+                          <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">URL / Target</div>
+                          <div style="font-size:14px; font-weight:600;"><a href="${defaults.target_url}" class="link" style="color:#2563eb; text-decoration:none;">${defaults.target_url}</a></div>
+                        </td>
+                         <td class="stack" style="width:50%; padding-bottom:12px;">
+                          <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Region</div>
+                          <div style="font-size:14px; font-weight:600;">${defaults.region} (${defaults.environment})</div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <tr>
+            <td class="px" style="padding:0 32px 24px; text-align:center;">
+              <![if !mso]><a href="${defaults.incident_url}" style="display:inline-block; padding:12px 24px; color:#ffffff; background:#2563eb; border-radius:8px; font-size:14px; font-weight:700; text-decoration:none; font-family:Segoe UI, Roboto, Helvetica, Arial, sans-serif;">View Incident</a><![endif]>
+            </td>
+          </tr>
+
+          <tr>
+            <td class="px" style="padding:0 32px 24px;">
+              <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Error Summary</div>
+              <p style="margin:0; font-size:14px; line-height:1.6; color:#111827;">${defaults.error_summary}</p>
+            </td>
+          </tr>
+
+          <tr>
+            <td class="px" style="padding:0 32px 24px;">
+              <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Preliminary Notes</div>
+              <p style="margin:0; font-size:14px; line-height:1.6; color:#111827;">${defaults.notes_or_preliminary_rca}</p>
+            </td>
+          </tr>
+
+          <tr>
+            <td class="px" style="padding:0 32px 24px;">
+              <div style="font-size:12px; color:#6b7280; text-transform:uppercase; letter-spacing:.02em; margin-bottom:4px;">Uptime Metrics</div>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td style="width:50%; font-size:14px; color:#111827;"><strong>24h:</strong> ${defaults.uptime_24h}</td>
+                  <td style="width:50%; font-size:14px; color:#111827;"><strong>30d:</strong> ${defaults.uptime_30d}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <tr>
+            <td style="padding:24px 32px; text-align:center; font-size:12px; color:#6b7280;">
+              <hr class="divider" style="border:none; border-top:1px solid #e5e7eb; margin:0 0 16px;">
+              <p style="margin:0; line-height:1.6;">
+                You're receiving this because you're subscribed to <strong>${defaults.service_name}</strong> incident alerts.
+              </p>
+              <p style="margin:8px 0 0; line-height:1.6;">
+                ${defaults.org_name} · <a href="https://${defaults.org_address}" class="link" style="color:#6b7280; text-decoration:none;">${defaults.org_address}</a>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
 }
