@@ -52,6 +52,12 @@ export async function xAddBulk(websites: WebsiteEvent[]) {
   );
 }
 
+// Empties the stream but keeps its consumer groups. Deleting the key would drop
+// the groups too, and every worker's XREADGROUP would then fail with NOGROUP.
+export async function xClear() {
+  await client.xTrim(STREAM_NAME, 'MAXLEN', 0);
+}
+
 export async function xReadGroup(consumerGroup: string, workerId: string): Promise<MessageType[] | undefined> {
   const res = await client.xReadGroup(
     consumerGroup, workerId, {

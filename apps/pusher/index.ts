@@ -1,10 +1,5 @@
 import { prismaClient } from "store/client";
-import { xAddBulk } from "redis-be/client";
-import { createClient } from "redis";
-
-const redisClient = createClient({
-  url: process.env.REDIS_URL || "redis://localhost:6379"
-});
+import { xAddBulk, xClear } from "redis-be/client";
 
 async function main() {
   const websites = await prismaClient.website.findMany({
@@ -18,14 +13,8 @@ async function main() {
 
   // Clear old stream data to prevent stale IDs
   try {
-    await redisClient.connect();
-    const streamExists = await redisClient.exists('avadhi:website');
-    if (streamExists) {
-      console.log('Clearing old website stream data...');
-      await redisClient.del('avadhi:website');
-      console.log('Old stream data cleared.');
-    }
-    await redisClient.disconnect();
+    await xClear();
+    console.log('Old stream data cleared.');
   } catch (error) {
     console.error('Error clearing stream:', error);
   }
