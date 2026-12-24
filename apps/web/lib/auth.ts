@@ -6,6 +6,7 @@ import { prismaClient } from "store/client"
 
 // Environment-based configuration
 const isProduction = process.env.NODE_ENV === 'production'
+const cookieDomain = process.env.AUTH_COOKIE_DOMAIN
 
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prismaClient),
@@ -22,12 +23,16 @@ export const authOptions: NextAuthOptions = {
   pages: {
     signIn: '/', // Custom sign-in page
   },
-  ...(isProduction && {
+  // Cookies stay on the site's own host, which is all the app needs: the
+  // browser reaches the API through this site's /api/v1 proxy. Set
+  // AUTH_COOKIE_DOMAIN (for example ".example.com") only when the API is called
+  // directly on a sibling subdomain.
+  ...(isProduction && cookieDomain && {
     cookies: {
       sessionToken: {
         name: '__Secure-next-auth.session-token',
         options: {
-          domain: '.avadhi.pro',
+          domain: cookieDomain,
           path: '/',
           httpOnly: true,
           secure: true,
@@ -37,7 +42,7 @@ export const authOptions: NextAuthOptions = {
       callbackUrl: {
         name: '__Secure-next-auth.callback-url',
         options: {
-          domain: '.avadhi.pro',
+          domain: cookieDomain,
           path: '/',
           httpOnly: true,
           secure: true,
