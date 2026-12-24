@@ -1,0 +1,76 @@
+# Avadhi's backend on Render's free plan.
+#
+# One web service runs the API, the pusher and a worker together (server.ts),
+# because the free plan has no background workers. A Key Value instance holds
+# the queue. Postgres lives elsewhere: Render's free database is deleted 30
+# days after it is created.
+#
+# In the Render dashboard: New > Blueprint, pick this repository, and fill in
+# the database address it asks for.
+
+services:
+  - type: web
+    name: avadhi-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: bun install
+    # The free plan has no pre-deploy step, so migrations run on every start.
+    # `migrate deploy` only applies what is missing.
+    startCommand: cd packages/store && npx prisma migrate deploy && cd ../.. && bun server.ts
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    # Changes to the web app alone do not redeploy the backend.
+    buildFilter:
+      paths:
+        - apps/api/**
+        - apps/pusher/**
+        - apps/worker/**
+        - packages/store/**
+        - packages/redis-be/**
+        - server.ts
+        - render.yaml
+        - package.json
+        - bun.lock
+    envVars:
+      - key: BUN_VERSION
+        value: 1.2.22
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      # The region's name as the dashboard shows it, and this worker's name.
+      - key: REGION_ID
+        value: ap-southeast-1
+      - key: WORKER_ID
+        value: render-1
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: avadhi-queue
+          property: connectionString
+      # The worker proves itself to the API's alert route with this.
+      - key: NOTIFY_SECRET
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      # The free plan blocks outgoing mail ports, so alert emails are handed to
+      # the web app over HTTPS and sent from there. The web app needs the same
+      # NOTIFY_SECRET as this service, plus SMTP_EMAIL and SMTP_PASSWORD.
+      - key: MAIL_RELAY_URL
+        value: https://avadhi.bearerop.in/api/mail
+      # Asked for when the Blueprint is created.
+      - key: DATABASE_URL
+        sync: false
+
+  # Keeps nothing on disk on the free plan. The worker recreates the stream and
+  # its consumer group whenever they are missing.
+  - type: keyvalue
+    name: avadhi-queue
+    plan: free
+    region: singapore
+    ipAllowList: [] # reachable from this account's services only
