@@ -43,7 +43,7 @@ export function generateDowntimeAlertHTML(data: Partial<DowntimeAlertData>): str
     uptime_30d: data.uptime_30d || "Unknown",
     notes_or_preliminary_rca: data.notes_or_preliminary_rca || "We are investigating this issue and will provide updates as they become available.",
     org_name: data.org_name || "Avadhi v0.1",
-    org_address: data.org_address || "avadhi.pro"
+    org_address: data.org_address || "avadhi.bearerop.in"
   };
 
   const template = `<!doctype html>
@@ -187,7 +187,7 @@ export function generateDowntimeAlertHTML(data: Partial<DowntimeAlertData>): str
                   <td class="stack" style="font-size:12px; color:#6b7280; line-height:1.6;">
                     You're receiving this because you're subscribed to <strong>${defaults.service_name}</strong> incident alerts.
                     <br>
-                    <a href="https://avadhi.pro" style="color:#2563eb; text-decoration:none;">Avadhi</a>
+                    <a href="https://avadhi.bearerop.in" style="color:#2563eb; text-decoration:none;">Avadhi</a>
                   </td>
                   <td class="stack" align="right" style="font-size:12px; color:#6b7280;">
                     ${defaults.org_name} · ${defaults.org_address}

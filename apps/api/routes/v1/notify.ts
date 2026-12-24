@@ -83,7 +83,7 @@ notifyRouter.post("/email", async (req, res) => {
       uptime_30d: uptime30d || "Unknown",
       notes_or_preliminary_rca: notes || "We are investigating this issue and will provide updates as they become available.",
       org_name: "Avadhi v0.1",
-      org_address: "avadhi.pro"
+      org_address: "avadhi.bearerop.in"
     };
 
     const subject = `${emailData.service_name} - Downtime Alert`;

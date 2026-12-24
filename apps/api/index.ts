@@ -23,9 +23,18 @@ declare module 'express-session' {
 
 const app = express();
 
-// CORS configuration to allow frontend requests
+// Browsers that may call this API directly. CORS_ORIGINS adds more, comma
+// separated. Calls that come through the web app's own /api/v1 proxy are
+// server to server and do not need an entry here.
+const allowedOrigins = [
+  'http://localhost:3001',
+  'http://localhost:3000',
+  'https://avadhi.bearerop.in',
+  ...(process.env.CORS_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
+];
+
 app.use(cors({
-  origin: ['http://localhost:3001', 'http://localhost:3000','https://avadhi.pro', 'https://api.avadhi.pro'], // Allow both possible frontend ports and API subdomain
+  origin: allowedOrigins,
   credentials: true, // Allow cookies to be sent
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'Cookie']
