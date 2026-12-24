@@ -1,6 +1,12 @@
 const WORKER_ID = Bun.env.WORKER_ID!
 const REGION_ID = Bun.env.REGION_ID!
-const API_BASE_URL = Bun.env.API_BASE_URL || "http://localhost:8000"
+const API_BASE_URL = Bun.env.API_BASE_URL || `http://localhost:${Bun.env.PORT || 8000}`
+// Shared with the API, which refuses alert requests that do not carry it.
+const NOTIFY_SECRET = Bun.env.NOTIFY_SECRET || ""
+// How long one check may take before the site counts as down.
+const CHECK_TIMEOUT_MS = 20_000
+// How long to wait before asking Redis again when nothing is queued.
+const IDLE_WAIT_MS = 2_000
 
 import { xAckBulk, xReadGroup } from "redis-be/client";
 import { prismaClient } from "store/client";
@@ -29,7 +35,9 @@ interface DownAlertData {
 async function sendDownAlert(alertData: DownAlertData) {
   try {
     const response = await axios.post(`${API_BASE_URL}/api/v1/notify/email`, alertData, {
-      timeout: 5000 // 5 second timeout to avoid blocking worker
+      // Nothing waits on this call, so it can outlast a slow mail server.
+      timeout: 30_000,
+      headers: { 'x-notify-secret': NOTIFY_SECRET }
     });
     
     console.log('Down alert sent successfully:', response.status);
@@ -51,12 +59,16 @@ if (!WORKER_ID) {
 
 async function main() {
     while(1) {
+      try {
+        // A read that finds no consumer group creates it and returns nothing.
         const response = await xReadGroup(REGION_ID, WORKER_ID);
 
-        if (!response) {
+        if (!response || response.length === 0) {
+            // Nothing queued. Wait, so an empty stream is not polled flat out.
+            await Bun.sleep(IDLE_WAIT_MS);
             continue;
         }
-        
+
         // Enhanced debugging for message tracing
         console.log('=== REDIS STREAM MESSAGES ===');
         console.log(`Received ${response.length} messages from Redis stream`);
@@ -70,11 +82,20 @@ async function main() {
           console.log('  ---');
         });
         
-        let promises = response.map(({message}:any) => fetchWebsite(message.url, message.id))
-        await Promise.all(promises);
-        console.log(`Processed ${promises.length} websites`);
+        // One failed check must not stop the others, so wait for all of them.
+        const results = await Promise.allSettled(
+          response.map(({message}:any) => fetchWebsite(message.url, message.id))
+        );
+        const failed = results.filter((result) => result.status === "rejected").length;
+        console.log(`Processed ${results.length} websites${failed ? `, ${failed} failed` : ""}`);
 
-        xAckBulk(REGION_ID, response.map(({id}:any) => id));
+        await xAckBulk(REGION_ID, response.map(({id}:any) => id));
+      } catch (error) {
+        // Redis or the database was unreachable. Keep the worker alive and
+        // try again; the pusher queues every website again within minutes.
+        console.error("Worker loop error:", error);
+        await Bun.sleep(5_000);
+      }
     }
 }
 
@@ -128,7 +149,7 @@ async function fetchWebsite(url: string, websiteId: string) {
       }
       
       const startTime = Date.now();
-      axios.get(url)
+      axios.get(url, { timeout: CHECK_TIMEOUT_MS })
           .then(async (response) => { 
               const endTime = Date.now();
               // console.log(response,'response');
@@ -149,8 +170,8 @@ async function fetchWebsite(url: string, websiteId: string) {
       // console.log(url,websiteId,'url and websiteId in fetchWebsite in worker 1');
 
               resolve()
-          })
-          .catch(async (error: any) => {
+          }, async (error: any) => {
+              // The request itself failed or timed out: the site is down.
               const endTime = Date.now();
               // console.log('Error in fetchWebsite',error);
               // console.log(error.response,'Error in fetchWebsite in worker 1');
@@ -159,6 +180,14 @@ async function fetchWebsite(url: string, websiteId: string) {
               const statusCode = error.response?.status || 500;
               const statusText = error.response?.statusText || "Internal Server Error";
               const errorMessage = error.message || "Unknown error";
+
+              // Alert when a site goes down, not on every check while it stays down.
+              const previousTick = await prismaClient.websiteTick.findFirst({
+                where: { website_id: websiteId, region_id: REGION_ID },
+                orderBy: { createdAt: "desc" },
+                select: { status: true }
+              });
+              const wentDown = previousTick?.status !== "DOWN";
               
               // Create website tick record
               const websiteTick = await prismaClient.websiteTick.create({
@@ -192,7 +221,7 @@ async function fetchWebsite(url: string, websiteId: string) {
               });
 
               // Prepare down alert data
-              if (website) {
+              if (website && wentDown) {
                 const userEmail = website.user?.email;
                 console.log(`Preparing down alert for ${website.name} (${website.url})`);
                 console.log(`User email: ${userEmail || 'Not found - will use fallback'}`);
@@ -221,50 +250,15 @@ async function fetchWebsite(url: string, websiteId: string) {
 
               resolve()
           })
+          // Saving the result failed (the database, not the site). Hand that to
+          // the caller instead of leaving this promise open for ever.
+          .catch(reject)
     } catch (error: any) {
       // console.log(error.response,'Error in fetchWebsite in worker 2');
       console.error("Error in fetchWebsite:", error);
       
-      // Try to send alert for unexpected errors too
-      try {
-        const website = await prismaClient.website.findUnique({
-          where: { id: websiteId },
-          select: { 
-            name: true, 
-            url: true,
-            user: {
-              select: {
-                email: true
-              }
-            }
-          }
-        });
-
-        if (website) {
-          const alertData: DownAlertData = {
-            error: error.message || "Unexpected error during health check",
-            currentStatus: "DOWN", 
-            statusCode: 500,
-            statusText: "Internal Server Error",
-            region: REGION_ID,
-            website: website.url,
-            detectedAt: new Date().toISOString(),
-            serviceName: website.name,
-            checkName: "HTTP Health Check",
-            targetUrl: website.url,
-            environment: Bun.env.NODE_ENV || "development",
-            incidentId: `incident-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-            userEmail: website.user?.email
-          };
-
-          sendDownAlert(alertData).catch((alertError: any) => {
-            console.error('Alert sending failed:', alertError.message);
-          });
-        }
-      } catch (alertError: any) {
-        console.error('Failed to prepare alert for unexpected error:', alertError.message);
-      }
-      
+      // This is our own failure (database or Redis), not the site being down,
+      // so no alert goes out.
       reject(error);
     }
   })
