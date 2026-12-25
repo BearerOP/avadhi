@@ -10,6 +10,7 @@ import { CopyButton, Field, Segmented } from "../ui/controls";
 import { button, inputClass, small } from "../ui/styles";
 import { Select } from "../ui/Select";
 import { StatusDot } from "../uptime/Status";
+import EmptyState from "../app/EmptyState";
 import Page from "../app/Page";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 
@@ -32,6 +33,8 @@ const useOrigin = () =>
     () => PRODUCTION_ORIGIN
   );
 
+const ABOUT = "A public page, a widget for your own site and a badge, all showing the monitors you choose.";
+
 export default function StatusPageEditor() {
   const pages = useStatusPages();
   const overview = useOverview();
@@ -43,11 +46,15 @@ export default function StatusPageEditor() {
   const current = list?.find((page) => page.id === selected) ?? (selected === "new" ? undefined : list?.[0]);
   const teams = overview.data?.teams.filter((team) => team.canOperate) ?? [];
   const mayChange = (teamId?: string) => (teamId ? teams.some((team) => team.id === teamId) : teams.length > 0);
-  const creating = teams.length > 0 && (selected === "new" || (list !== undefined && list.length === 0));
+  const creating = teams.length > 0 && selected === "new";
+  const failed = pages.error ?? overview.error;
+  const waiting = list === undefined || services === undefined;
+  const empty = waiting ? Boolean(failed) : !creating && !current;
 
   return (
     <Page
       title="Status pages"
+      body={empty ? "full" : "wide"}
       actions={
         list && list.length > 0 && (
           <>
@@ -71,22 +78,27 @@ export default function StatusPageEditor() {
         )
       }
     >
-      <p className="mb-8 max-w-prose text-sm text-muted-foreground text-pretty">A public page, a widget for your own site and a badge, all showing the monitors you choose.</p>
+      {!empty && <p className="mb-8 max-w-prose text-sm text-muted-foreground text-pretty">{ABOUT}</p>}
       {list === undefined || services === undefined ? (
-        pages.error || overview.error ? (
-          <div className="py-24 text-center">
-            <p className="text-sm">{(pages.error ?? overview.error)?.message ?? "This could not be loaded."}</p>
-            <button
-              type="button"
-              className={`${button.secondary} mt-4`}
-              onClick={() => {
-                pages.mutate();
-                overview.mutate();
-              }}
-            >
-              Try again
-            </button>
-          </div>
+        failed ? (
+          <EmptyState
+            drawing="missing"
+            title="The status pages could not be loaded"
+            action={
+              <button
+                type="button"
+                className={button.secondary}
+                onClick={() => {
+                  pages.mutate();
+                  overview.mutate();
+                }}
+              >
+                Try again
+              </button>
+            }
+          >
+            {failed.message}
+          </EmptyState>
         ) : (
           <div className="grid animate-pulse gap-10 lg:grid-cols-2">
             <div className="h-96 rounded-2xl bg-foreground/[0.05]" />
@@ -94,7 +106,20 @@ export default function StatusPageEditor() {
           </div>
         )
       ) : !creating && !current ? (
-        <p className="rounded-xl border border-dashed border-border px-6 py-14 text-center text-sm text-muted-foreground">Your teams have no status page yet.</p>
+        <EmptyState
+          drawing="status"
+          title={mayChange() ? "Show people your status" : "No status pages yet"}
+          action={
+            mayChange() && (
+              <button type="button" className={button.primary} onClick={() => setSelected("new")}>
+                <Plus />
+                New page
+              </button>
+            )
+          }
+        >
+          {ABOUT}
+        </EmptyState>
       ) : !creating && current && !mayChange(current.teamId) ? (
         // Someone who may only look still gets the link and the snippets.
         <div className="max-w-xl">
@@ -108,7 +133,7 @@ export default function StatusPageEditor() {
           teams={creating ? teams : []}
           services={services}
           projects={overview.data?.projects ?? []}
-          canCancel={creating && list.length > 0}
+          canCancel={creating}
           onCancel={() => setSelected(null)}
           onSaved={(page) => {
             pages.mutate();
