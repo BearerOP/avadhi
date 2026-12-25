@@ -1,8 +1,16 @@
 import { Router } from "express";
 import { prismaClient } from "store/client";
+import { getServiceDetail, isRangeKey, summarizeServices } from "store/metrics";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
+import { cached, invalidate } from "../../utils/cache";
+import { cleanName, normalizeUrl } from "../../utils/validate";
 
 const websitesRouter = Router();
+
+// How long computed figures are reused. Checks arrive every five minutes.
+const OVERVIEW_TTL_MS = 30_000;
+const DETAIL_TTL_MS = 20_000;
+const MAX_SERVICES = 50;
 
 websitesRouter.get("/", nextAuthSessionAuth, async (req, res) => {
   try {
@@ -10,6 +18,7 @@ websitesRouter.get("/", nextAuthSessionAuth, async (req, res) => {
 
     const websites = await prismaClient.website.findMany({
       where: { user_id: userId },
+      orderBy: { createdAt: "asc" },
     });
 
     res.status(200).json({
@@ -22,39 +31,68 @@ websitesRouter.get("/", nextAuthSessionAuth, async (req, res) => {
   }
 });
 
+// Every service of the signed-in user with its current state, uptime windows
+// and 90 days of history: one request draws the whole dashboard.
+websitesRouter.get("/overview", nextAuthSessionAuth, async (req, res) => {
+  try {
+    const userId = req.userId as string;
+
+    const data = await cached(userId, "overview", OVERVIEW_TTL_MS, async () => {
+      const websites = await prismaClient.website.findMany({
+        where: { user_id: userId },
+        orderBy: { createdAt: "asc" },
+      });
+      return {
+        generatedAt: new Date().toISOString(),
+        services: await summarizeServices(websites),
+      };
+    });
+
+    res.status(200).json({ message: "Overview fetched successfully", data });
+  } catch (error) {
+    console.error("Get overview error:", error);
+    res.status(500).json({ message: "Internal server error" });
+  }
+});
+
 websitesRouter.post("/", nextAuthSessionAuth, async (req, res) => {
   try {
     const userId = req.userId as string;
-    const { name, url } = req.body;
 
-    if (!name || !url) {
-      res.status(400).json({ message: "Name and URL are required" });
+    const name = cleanName(req.body?.name);
+    if ("error" in name) {
+      res.status(400).json({ message: name.error, field: "name" });
+      return;
+    }
+    const url = normalizeUrl(req.body?.url);
+    if ("error" in url) {
+      res.status(400).json({ message: url.error, field: "url" });
+      return;
+    }
+
+    const count = await prismaClient.website.count({ where: { user_id: userId } });
+    if (count >= MAX_SERVICES) {
+      res.status(400).json({ message: `You can monitor up to ${MAX_SERVICES} services` });
       return;
     }
 
     const website = await prismaClient.website.create({
-      data: { 
-        name, 
-        url: url.trim(),
-        user_id: userId
-      },
+      data: { name: name.name, url: url.url, user_id: userId },
     });
+    invalidate(userId);
 
     res.status(201).json({
       message: "Website created successfully",
       data: website,
     });
   } catch (error: any) {
-    console.error("Create website error:", error);
-    
     // Handle unique constraint violation (URL already exists)
-    if (error.code === 'P2002' && error.meta?.target?.includes('url')) {
-      res.status(409).json({ 
-        message: "Website already added, try another URL" 
-      });
+    if (error.code === "P2002" && error.meta?.target?.includes("url")) {
+      res.status(409).json({ message: "That address is already being monitored", field: "url" });
       return;
     }
-    
+
+    console.error("Create website error:", error);
     res.status(500).json({ message: "Internal server error" });
   }
 });
@@ -63,35 +101,54 @@ websitesRouter.patch("/:id", nextAuthSessionAuth, async (req, res) => {
   try {
     const userId = req.userId as string;
     const { id } = req.params;
-    const { name, url } = req.body;
+    const body = req.body ?? {};
 
-    if (!name && !url) {
+    if (body.name === undefined && body.url === undefined) {
       res.status(400).json({ message: "At least one field (name or url) is required" });
       return;
     }
 
-    const updateData: any = {};
-    if (name) updateData.name = name;
-    if (url) updateData.url = url.trim();
+    const updateData: { name?: string; url?: string } = {};
+    if (body.name !== undefined) {
+      const name = cleanName(body.name);
+      if ("error" in name) {
+        res.status(400).json({ message: name.error, field: "name" });
+        return;
+      }
+      updateData.name = name.name;
+    }
+    if (body.url !== undefined) {
+      const url = normalizeUrl(body.url);
+      if ("error" in url) {
+        res.status(400).json({ message: url.error, field: "url" });
+        return;
+      }
+      updateData.url = url.url;
+    }
 
     const website = await prismaClient.website.update({
-      where: { 
+      where: {
         id,
-        user_id: userId // Ensure user can only update their own websites
+        user_id: userId, // Ensure user can only update their own websites
       },
       data: updateData,
     });
+    invalidate(userId);
 
     res.status(200).json({
       message: "Website updated successfully",
       data: website,
     });
   } catch (error: any) {
-    console.error("Update website error:", error);
-    if (error.code === 'P2025') {
+    if (error.code === "P2025") {
       res.status(404).json({ message: "Website not found" });
       return;
     }
+    if (error.code === "P2002") {
+      res.status(409).json({ message: "That address is already being monitored", field: "url" });
+      return;
+    }
+    console.error("Update website error:", error);
     res.status(500).json({ message: "Internal server error" });
   }
 });
@@ -102,21 +159,22 @@ websitesRouter.delete("/:id", nextAuthSessionAuth, async (req, res) => {
     const { id } = req.params;
 
     await prismaClient.website.delete({
-      where: { 
+      where: {
         id,
-        user_id: userId // Ensure user can only delete their own websites
+        user_id: userId, // Ensure user can only delete their own websites
       },
     });
+    invalidate(userId);
 
     res.status(200).json({
       message: "Website deleted successfully",
     });
   } catch (error: any) {
-    console.error("Delete website error:", error);
-    if (error.code === 'P2025') {
+    if (error.code === "P2025") {
       res.status(404).json({ message: "Website not found" });
       return;
     }
+    console.error("Delete website error:", error);
     res.status(500).json({ message: "Internal server error" });
   }
 });
@@ -127,9 +185,9 @@ websitesRouter.get("/status/:websiteId", nextAuthSessionAuth, async (req, res) =
     const { websiteId } = req.params;
 
     const website = await prismaClient.website.findUnique({
-      where: { 
+      where: {
         id: websiteId,
-        user_id: userId // Ensure user can only view their own websites
+        user_id: userId, // Ensure user can only view their own websites
       },
     });
 
@@ -148,6 +206,34 @@ websitesRouter.get("/status/:websiteId", nextAuthSessionAuth, async (req, res) =
   }
 });
 
+// One service in full: its summary, a response-time series for the chosen
+// range (24h, 7d, 30d or 90d), outages and the latest checks.
+websitesRouter.get("/:websiteId/summary", nextAuthSessionAuth, async (req, res) => {
+  try {
+    const userId = req.userId as string;
+    const websiteId = req.params.websiteId as string;
+    const range = isRangeKey(req.query.range) ? req.query.range : "24h";
+
+    const website = await prismaClient.website.findUnique({
+      where: { id: websiteId, user_id: userId },
+    });
+
+    if (!website) {
+      res.status(404).json({ message: "Website not found" });
+      return;
+    }
+
+    const data = await cached(userId, `detail:${websiteId}:${range}`, DETAIL_TTL_MS, () =>
+      getServiceDetail(website, range)
+    );
+
+    res.status(200).json({ message: "Website summary fetched successfully", data });
+  } catch (error) {
+    console.error("Get website summary error:", error);
+    res.status(500).json({ message: "Internal server error" });
+  }
+});
+
 websitesRouter.get("/:websiteId/logs", nextAuthSessionAuth, async (req, res) => {
   try {
     const userId = req.userId as string;
@@ -156,9 +242,9 @@ websitesRouter.get("/:websiteId/logs", nextAuthSessionAuth, async (req, res) => 
 
     // First verify the website belongs to the user
     const website = await prismaClient.website.findUnique({
-      where: { 
+      where: {
         id: websiteId,
-        user_id: userId // Ensure user can only view their own websites
+        user_id: userId, // Ensure user can only view their own websites
       },
     });
 
@@ -196,14 +282,25 @@ websitesRouter.get("/:websiteId/ticks", nextAuthSessionAuth, async (req, res) =>
     const userId = req.userId as string;
     const { websiteId } = req.params;
     const query = req.query;
-    const limit = Number(query.limit) || 100;
-    const hours = Number(query.hours) || 24;
+    const limit = Math.min(Math.max(Number(query.limit) || 100, 1), 1000);
+    const hours = Math.min(Math.max(Number(query.hours) || 24, 1), 24 * 90);
+
+    // The checks of a website are only its owner's to read.
+    const website = await prismaClient.website.findUnique({
+      where: { id: websiteId, user_id: userId },
+      select: { id: true },
+    });
+
+    if (!website) {
+      res.status(404).json({ message: "Website not found" });
+      return;
+    }
 
     const ticks = await prismaClient.websiteTick.findMany({
       where: {
         website_id: websiteId,
         createdAt: {
-          gte: new Date(Date.now() - Number(hours) * 60 * 60 * 1000),
+          gte: new Date(Date.now() - hours * 60 * 60 * 1000),
         },
       },
       orderBy: { createdAt: "desc" },
@@ -212,8 +309,6 @@ websitesRouter.get("/:websiteId/ticks", nextAuthSessionAuth, async (req, res) =>
         Region: true,
       },
     });
-
-    console.log(ticks);
 
     res.status(200).json({
       message: "Website ticks fetched successfully",
