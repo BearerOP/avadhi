@@ -68,16 +68,24 @@ model OrgMember {
 }
 
 model Team {
-  id           String       @id @default(uuid())
+  id           String           @id @default(uuid())
   org_id       String
   name         String
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
-  organization Organization @relation(fields: [org_id], references: [id], onDelete: Cascade)
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  organization Organization     @relation(fields: [org_id], references: [id], onDelete: Cascade)
   members      TeamMember[]
   projects     Project[]
   statusPages  StatusPage[]
   invitations  Invitation[]
+  escalation   EscalationStep[]
+  channels     Channel[]
+  /**
+   * How often the levels start again when nobody has acknowledged, and how
+   * many minutes after the last one.
+   */
+  repeats      Int              @default(0)
+  repeatAfter  Int              @default(30)
 
   @@unique([org_id, name])
 }
@@ -182,64 +190,159 @@ model VerificationToken {
 // API and whatever else it runs on. Every service is in exactly one project;
 // a project is never left empty.
 model Project {
-  id         String           @id @default(uuid())
-  name       String
-  createdAt  DateTime         @default(now())
-  updatedAt  DateTime         @updatedAt
-  websites   Website[]
-  escalation EscalationStep[]
+  id          String           @id @default(uuid())
+  name        String
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  websites    Website[]
+  /**
+   * Its own alert levels. With none it uses its team's.
+   */
+  escalation  EscalationStep[]
+  repeats     Int              @default(0)
+  repeatAfter Int              @default(30)
   /**
    * While set, none of its monitors is checked.
    */
-  pausedAt   DateTime?
-  team       Team?            @relation(fields: [team_id], references: [id], onDelete: Cascade)
-  team_id    String?
+  pausedAt    DateTime?
+  team        Team?            @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  team_id     String?
   /**
    * Who created it. The team owns it, so it outlives that person's account.
    */
-  user       User?            @relation(fields: [user_id], references: [id], onDelete: SetNull)
-  user_id    String?
+  user        User?            @relation(fields: [user_id], references: [id], onDelete: SetNull)
+  user_id     String?
 
   @@index([user_id])
   @@index([team_id])
 }
 
-// One level of a project's escalation: who is told, and how long after an
-// outage starts. Level 1 waits 0 minutes. A project with no steps alerts its
-// owner at once, as before escalation existed.
+// One level of a team's alerts, or of a project that has its own: who is told,
+// and how long after an outage starts. Level 1 waits 0 minutes. Belongs to
+// either a team or a project. With no levels at all, the team's leads and
+// responders are told at once.
 model EscalationStep {
-  id           String   @id @default(uuid())
-  project_id   String
+  id           String     @id @default(uuid())
+  project_id   String?
+  team_id      String?
   position     Int
-  afterMinutes Int      @default(0)
+  afterMinutes Int        @default(0)
+  /**
+   * Who: typed addresses, people, everyone with a role in the team, channels.
+   */
   emails       String[]
-  createdAt    DateTime @default(now())
-  project      Project  @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  users        String[]
+  roles        TeamRole[]
+  channels     String[]
+  createdAt    DateTime   @default(now())
+  project      Project?   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  team         Team?      @relation(fields: [team_id], references: [id], onDelete: Cascade)
 
   @@unique([project_id, position])
+  @@unique([team_id, position])
+}
+
+// Where a team is told besides email.
+model Channel {
+  id        String      @id @default(uuid())
+  team_id   String
+  kind      ChannelKind
+  name      String
+  /**
+   * The address messages are posted to. It is a key to the channel, so it is
+   * encrypted (packages/checker/secrets.ts) and never sent to a browser.
+   */
+  address   String
+  /**
+   * What messages to a WEBHOOK are signed with, encrypted too.
+   */
+  secret    String?
+  /**
+   * Why the last message could not be delivered. Null when it was.
+   */
+  problem   String?
+  createdAt DateTime    @default(now())
+  team      Team        @relation(fields: [team_id], references: [id], onDelete: Cascade)
+
+  @@index([team_id])
+}
+
+enum ChannelKind {
+  SLACK
+  DISCORD
+  WEBHOOK
 }
 
 // One outage of one service, from its first failed check to its next good
 // one. `level` is the highest escalation level already alerted; acknowledging
 // stops it from rising. The token is the secret in the email's link.
 model Incident {
-  id             String    @id @default(uuid())
+  id             String              @id @default(uuid())
   website_id     String
-  startedAt      DateTime  @default(now())
-  acknowledgedAt DateTime?
-  resolvedAt     DateTime?
-  cause          String    @default("")
-  status_code    Int?
-  level          Int       @default(0)
-  ackToken       String    @unique
   /**
-   * Everyone alerted so far, told again when it is over.
+   * Somebody trying out the alerts: it never counts as an outage.
+   */
+  test           Boolean             @default(false)
+  startedAt      DateTime            @default(now())
+  acknowledgedAt DateTime?
+  acknowledgedBy String?
+  resolvedAt     DateTime?
+  cause          String              @default("")
+  status_code    Int?
+  level          Int                 @default(0)
+  /**
+   * When everyone on the levels was unavailable and the whole team was told.
+   */
+  teamToldAt     DateTime?
+  ackToken       String              @unique
+  /**
+   * Every address alerted so far, told again when it is over.
    */
   notified       String[]
-  Website        Website   @relation(fields: [website_id], references: [id], onDelete: Cascade)
+  Website        Website             @relation(fields: [website_id], references: [id], onDelete: Cascade)
+  recipients     IncidentRecipient[]
+  events         IncidentEvent[]
 
   @@index([website_id, resolvedAt])
   @@index([resolvedAt, acknowledgedAt])
+}
+
+// One person or channel told about an incident, with a link of their own: it
+// needs no sign-in, and says who used it.
+model IncidentRecipient {
+  id            String    @id @default(uuid())
+  incident_id   String
+  /**
+   * An email address, or a channel's id.
+   */
+  email         String?
+  channel_id    String?
+  name          String
+  token         String    @unique
+  level         Int       @default(0)
+  toldAt        DateTime  @default(now())
+  unavailableAt DateTime?
+  incident      Incident  @relation(fields: [incident_id], references: [id], onDelete: Cascade)
+
+  @@unique([incident_id, email])
+  @@unique([incident_id, channel_id])
+}
+
+// What happened during an incident, in order: its timeline.
+model IncidentEvent {
+  id          String   @id @default(uuid())
+  incident_id String
+  at          DateTime @default(now())
+  /**
+   * opened, told, failed, acknowledged, unavailable, resolved, comment.
+   */
+  kind        String
+  actor       String?
+  text        String   @default("")
+  level       Int?
+  incident    Incident @relation(fields: [incident_id], references: [id], onDelete: Cascade)
+
+  @@index([incident_id, at])
 }
 
 // One monitored address (a "monitor" in the product). What it watches is in
@@ -294,6 +397,10 @@ model Website {
    */
   failingSince  DateTime?
   certExpiresAt DateTime?
+  /**
+   * The last warning sent about it: 14, 7 or 1 days before it expires.
+   */
+  certWarned    Int?
 
   createdAt   DateTime            @default(now())
   updatedAt   DateTime            @updatedAt
