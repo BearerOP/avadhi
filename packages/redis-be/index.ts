@@ -28,29 +28,14 @@ type MessageType = {
 
 const STREAM_NAME = "avadhi:website";
 
-async function xAdd({ url, id }: WebsiteEvent) {
-  try {
-    console.log('xAdd',{ url, id });
-    
-    console.log(`Adding to stream: url=${url}, id=${id}`);
-    const entryId = await client.xAdd(STREAM_NAME, '*', { url, id });
-    console.log(`Added entry ID: ${entryId}`);
-  } catch (err) {
-    console.error(`Error adding to stream:`, err);
-    throw err;
-  }
-}
+// Acknowledged entries stay in a stream until it is trimmed.
+const MAX_LENGTH = 1000;
 
 export async function xAddBulk(websites: WebsiteEvent[]) {
   await Promise.all(
-    // @ts-ignore
-    ( () => {
-      console.log('xAddBulk',websites);
-      return websites.map(website => xAdd({
-        url: website.url,
-        id: website.id,
-      }))
-    })()
+    websites.map(({ url, id }) =>
+      client.xAdd(STREAM_NAME, '*', { url, id }, { TRIM: { strategy: 'MAXLEN', strategyModifier: '~', threshold: MAX_LENGTH } })
+    )
   );
 }
 

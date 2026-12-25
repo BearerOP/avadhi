@@ -1,4 +1,6 @@
-// Uptime figures, read straight from the checks table (WebsiteTick).
+// Uptime figures. Up to a week they are read from the checks themselves
+// (WebsiteTick), beyond that from the hourly sums (HourlyStat); checks.ts
+// writes both.
 //
 // The API uses these for the signed-in dashboard and the site uses them for
 // public status pages, so both always show the same numbers.
@@ -8,6 +10,7 @@
 // epoch milliseconds, so the database session's time zone never matters.
 
 import { Prisma } from "./generated/prisma";
+import { percentileOf } from "./checks";
 import { prismaClient } from "./index";
 
 export const HISTORY_DAYS = 90;
@@ -15,8 +18,12 @@ export const HISTORY_DAYS = 90;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** "pending" means no check has been recorded yet. */
-export type ServiceState = "up" | "down" | "pending";
+/**
+ * "down" is an open incident, so one failed check that is still being made sure
+ * of does not count. "pending" means no check has been recorded yet.
+ */
+export type ServiceState = "up" | "down" | "pending" | "paused";
+export type MonitorType = "HTTP" | "KEYWORD" | "KEYWORD_ABSENT" | "STATUS" | "TCP" | "DNS";
 
 export interface DayBucket {
   /** UTC day, YYYY-MM-DD. */
@@ -33,8 +40,14 @@ export interface ServiceSummary {
   projectId: string | null;
   name: string;
   url: string;
+  type: MonitorType;
+  intervalSeconds: number;
   createdAt: string;
   status: ServiceState;
+  /** Since when, and whether it is the monitor or its whole project. */
+  paused: { since: string; by: "monitor" | "project" } | null;
+  /** The last check failed, and it is being checked again before anyone is told. */
+  confirming: boolean;
   lastCheckedAt: string | null;
   lastStatusCode: number | null;
   lastResponseMs: number | null;
@@ -68,13 +81,23 @@ export interface SeriesPoint {
   maxMs: number | null;
   up: number;
   down: number;
+  /** Average time per phase, or null when none of the checks was measured that way. */
+  phases: PhaseTimes | null;
+}
+
+export interface PhaseTimes {
+  dns: number;
+  connect: number;
+  tls: number;
+  wait: number;
+  transfer: number;
 }
 
 export interface CheckRow {
   id: string;
   at: string;
   status: "UP" | "DOWN" | "UNKNOWN";
-  statusCode: number;
+  statusCode: number | null;
   statusText: string;
   ms: number;
   region: string;
@@ -104,6 +127,8 @@ export interface ServiceDetail {
     maxMs: number | null;
     checks: number;
     failed: number;
+    /** True when the 95th percentile is worked out from hourly sums. */
+    approximate: boolean;
   };
   incidents: Incident[];
   checks: CheckRow[];
@@ -138,13 +163,20 @@ export interface PublicStatusPage {
   incidents: PublicIncident[];
 }
 
-interface WebsiteRow {
-  id: string;
-  project_id?: string | null;
-  name: string;
-  url: string;
-  createdAt: Date;
-}
+/** What is read of a monitor to sum it up. */
+export const monitorColumns = {
+  id: true,
+  project_id: true,
+  name: true,
+  url: true,
+  type: true,
+  intervalSeconds: true,
+  createdAt: true,
+  pausedAt: true,
+  project: { select: { name: true, pausedAt: true } },
+} satisfies Prisma.WebsiteSelect;
+
+export type MonitorRow = Prisma.WebsiteGetPayload<{ select: typeof monitorColumns }>;
 
 const iso = (ms: number | bigint | null | undefined) =>
   ms === null || ms === undefined ? null : new Date(Number(ms)).toISOString();
@@ -161,81 +193,34 @@ export function lastDays(count: number, now = new Date()): string[] {
   );
 }
 
-/**
- * Outages since `since`: each run of failed checks is one incident, from its
- * first failed check to the first check that passed again.
- */
+/** Outages that were going on at any time since `since`, newest first. */
 export async function findIncidents(websiteIds: string[], since: Date): Promise<Incident[]> {
   if (websiteIds.length === 0) return [];
-
-  const rows = await prismaClient.$queryRaw<
-    {
-      id: string;
-      at: bigint;
-      status_code: number;
-      status_text: string;
-      error_message: string | null;
-      starts: boolean;
-      ends: boolean;
-      next_at: bigint | null;
-    }[]
-  >`
-    SELECT id, at, status_code, status_text, error_message,
-           (prev_status IS DISTINCT FROM 'DOWN') AS starts,
-           (next_status IS DISTINCT FROM 'DOWN') AS ends,
-           next_at
-    FROM (
-      SELECT "website_id" AS id,
-             "status"::text AS status,
-             "status_code", "status_text", "error_message",
-             (extract(epoch from "createdAt") * 1000)::bigint AS at,
-             LAG("status"::text) OVER w AS prev_status,
-             LEAD("status"::text) OVER w AS next_status,
-             (extract(epoch from LEAD("createdAt") OVER w) * 1000)::bigint AS next_at
-      FROM "WebsiteTick"
-      WHERE "website_id" IN (${Prisma.join(websiteIds)})
-        AND "createdAt" >= ${since.toISOString()}::timestamp
-        AND "status" <> 'UNKNOWN'
-      WINDOW w AS (PARTITION BY "website_id" ORDER BY "createdAt")
-    ) ticks
-    WHERE status = 'DOWN'
-      AND (prev_status IS DISTINCT FROM 'DOWN' OR next_status IS DISTINCT FROM 'DOWN')
-    ORDER BY id, at
-  `;
-
-  const incidents: Incident[] = [];
-  let open: Incident | null = null;
-
-  for (const row of rows) {
-    if (row.starts || !open || open.websiteId !== row.id) {
-      open = {
-        websiteId: row.id,
-        startedAt: iso(row.at)!,
-        resolvedAt: null,
-        statusCode: row.status_code || null,
-        reason: row.error_message || row.status_text || null,
-      };
-      incidents.push(open);
-    }
-    if (row.ends) {
-      open.resolvedAt = iso(row.next_at);
-      open = null;
-    }
-  }
-
-  return incidents.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const rows = await prismaClient.incident.findMany({
+    where: { website_id: { in: websiteIds }, OR: [{ resolvedAt: null }, { resolvedAt: { gte: since } }] },
+    orderBy: { startedAt: "desc" },
+    select: { website_id: true, startedAt: true, resolvedAt: true, status_code: true, cause: true },
+    take: 2000,
+  });
+  return rows.map((row) => ({
+    websiteId: row.website_id,
+    startedAt: row.startedAt.toISOString(),
+    resolvedAt: row.resolvedAt?.toISOString() ?? null,
+    statusCode: row.status_code,
+    reason: row.cause || null,
+  }));
 }
 
 /** Current state, uptime windows and 90 days of history for each website. */
 export async function summarizeServices(
-  websites: WebsiteRow[],
+  websites: MonitorRow[],
   now = new Date()
 ): Promise<ServiceSummary[]> {
   return (await summarize(websites, now)).summaries;
 }
 
 async function summarize(
-  websites: WebsiteRow[],
+  websites: MonitorRow[],
   now: Date
 ): Promise<{ summaries: ServiceSummary[]; incidents: Incident[] }> {
   if (websites.length === 0) return { summaries: [], incidents: [] };
@@ -245,18 +230,19 @@ async function summarize(
   const dates = lastDays(HISTORY_DAYS, now);
   const historyStart = `${dates[0]}T00:00:00.000Z`;
   const dayAgo = new Date(now.getTime() - DAY_MS);
+  const monthAgo = new Date(now.getTime() - 30 * DAY_MS).toISOString();
 
   const [daily, hourly, latest, incidents] = await Promise.all([
     prismaClient.$queryRaw<
       { id: string; day: string; up: number; down: number; avg_ms: number | null }[]
     >`
       SELECT "website_id" AS id,
-             to_char("createdAt", 'YYYY-MM-DD') AS day,
-             (COUNT(*) FILTER (WHERE "status" = 'UP'))::int AS up,
-             (COUNT(*) FILTER (WHERE "status" = 'DOWN'))::int AS down,
-             (ROUND(AVG("response_time_ms") FILTER (WHERE "status" = 'UP')))::int AS avg_ms
-      FROM "WebsiteTick"
-      WHERE "website_id" IN (${idList}) AND "createdAt" >= ${historyStart}::timestamp
+             to_char("hour", 'YYYY-MM-DD') AS day,
+             SUM("up")::int AS up,
+             SUM("down")::int AS down,
+             ROUND(SUM("sum_ms") / NULLIF(SUM("up"), 0))::int AS avg_ms
+      FROM "HourlyStat"
+      WHERE "website_id" IN (${idList}) AND "hour" >= ${historyStart}::timestamp
       GROUP BY 1, 2
     `,
     prismaClient.$queryRaw<
@@ -293,7 +279,7 @@ async function summarize(
         LIMIT 1
       ) t
     `,
-    findIncidents(ids, new Date(now.getTime() - 30 * DAY_MS)),
+    findIncidents(ids, new Date(monthAgo)),
   ]);
 
   const dailyBySite = new Map<string, Map<string, (typeof daily)[number]>>();
@@ -310,9 +296,10 @@ async function summarize(
 
   const latestBySite = new Map(latest.map((row) => [row.id, row]));
 
+  const isDown = new Set(incidents.filter((incident) => incident.resolvedAt === null).map((incident) => incident.websiteId));
   const incidentCount = new Map<string, number>();
   for (const incident of incidents) {
-    incidentCount.set(incident.websiteId, (incidentCount.get(incident.websiteId) ?? 0) + 1);
+    if (incident.startedAt >= monthAgo) incidentCount.set(incident.websiteId, (incidentCount.get(incident.websiteId) ?? 0) + 1);
   }
 
   const currentHour = Math.floor(now.getTime() / HOUR_MS);
@@ -348,15 +335,20 @@ async function summarize(
     }
 
     const last = latestBySite.get(website.id);
-    const status: ServiceState = !last ? "pending" : last.status === "DOWN" ? "down" : "up";
+    const pausedAt = website.pausedAt ?? website.project?.pausedAt ?? null;
+    const status: ServiceState = pausedAt ? "paused" : isDown.has(website.id) ? "down" : last ? "up" : "pending";
 
     return {
       id: website.id,
       projectId: website.project_id ?? null,
       name: website.name,
       url: website.url,
+      type: website.type,
+      intervalSeconds: website.intervalSeconds,
       createdAt: website.createdAt.toISOString(),
       status,
+      paused: pausedAt ? { since: pausedAt.toISOString(), by: website.pausedAt ? "monitor" : "project" } : null,
+      confirming: status === "up" && last?.status === "DOWN",
       lastCheckedAt: iso(last?.at),
       lastStatusCode: last ? last.status_code || null : null,
       lastResponseMs: last ? last.response_time_ms : null,
@@ -374,26 +366,89 @@ async function summarize(
 
 /** Everything the page of one service shows. */
 export async function getServiceDetail(
-  website: WebsiteRow,
+  website: MonitorRow,
   range: RangeKey = "24h",
   now = new Date()
 ): Promise<ServiceDetail> {
   const { ms, bucketSeconds } = RANGES[range];
   const since = new Date(now.getTime() - ms).toISOString();
 
-  const [summaries, seriesRows, statsRows, incidents, ticks] = await Promise.all([
+  const [summaries, figures, incidents, ticks] = await Promise.all([
     summarizeServices([website], now),
-    prismaClient.$queryRaw<
-      { t: bigint; avg_ms: number | null; min_ms: number | null; max_ms: number | null; up: number; down: number }[]
-    >`
+    ms <= 7 * DAY_MS ? fromChecks(website.id, since, bucketSeconds) : fromHours(website.id, since, bucketSeconds),
+    findIncidents([website.id], new Date(since)),
+    prismaClient.websiteTick.findMany({
+      where: { website_id: website.id },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      include: { Region: { select: { name: true } } },
+    }),
+  ]);
+
+  return {
+    service: summaries[0]!,
+    range,
+    ...figures,
+    incidents: incidents.slice(0, 50),
+    checks: ticks.map((tick) => ({
+      id: tick.id,
+      at: tick.createdAt.toISOString(),
+      status: tick.status,
+      statusCode: tick.status_code || null,
+      statusText: tick.status_text,
+      ms: tick.response_time_ms,
+      region: tick.Region.name,
+      error: tick.error_message || null,
+    })),
+  };
+}
+
+type Figures = Pick<ServiceDetail, "series" | "stats">;
+
+interface SeriesRow {
+  t: bigint;
+  avg_ms: number | null;
+  min_ms: number | null;
+  max_ms: number | null;
+  up: number;
+  down: number;
+  phased: number;
+  dns: number | null;
+  connect: number | null;
+  tls: number | null;
+  wait: number | null;
+  transfer: number | null;
+}
+
+const toPoint = (row: SeriesRow): SeriesPoint => ({
+  t: new Date(Number(row.t) * 1000).toISOString(),
+  avgMs: row.avg_ms,
+  minMs: row.min_ms,
+  maxMs: row.max_ms,
+  up: row.up,
+  down: row.down,
+  phases: row.phased > 0 ? { dns: row.dns ?? 0, connect: row.connect ?? 0, tls: row.tls ?? 0, wait: row.wait ?? 0, transfer: row.transfer ?? 0 } : null,
+});
+
+/** Chart and totals from the checks themselves. */
+async function fromChecks(id: string, since: string, bucketSeconds: number): Promise<Figures> {
+  const known = Prisma.raw(`"status" = 'UP' AND COALESCE("dns_ms", "connect_ms", "tls_ms", "wait_ms", "transfer_ms") IS NOT NULL`);
+  const [series, totals] = await Promise.all([
+    prismaClient.$queryRaw<SeriesRow[]>`
       SELECT (floor(extract(epoch from "createdAt") / ${bucketSeconds}::int) * ${bucketSeconds}::int)::bigint AS t,
              (ROUND(AVG("response_time_ms") FILTER (WHERE "status" = 'UP')))::int AS avg_ms,
              (MIN("response_time_ms") FILTER (WHERE "status" = 'UP'))::int AS min_ms,
              (MAX("response_time_ms") FILTER (WHERE "status" = 'UP'))::int AS max_ms,
              (COUNT(*) FILTER (WHERE "status" = 'UP'))::int AS up,
-             (COUNT(*) FILTER (WHERE "status" = 'DOWN'))::int AS down
+             (COUNT(*) FILTER (WHERE "status" = 'DOWN'))::int AS down,
+             (COUNT(*) FILTER (WHERE ${known}))::int AS phased,
+             (AVG(COALESCE("dns_ms", 0)) FILTER (WHERE ${known}))::float8 AS dns,
+             (AVG(COALESCE("connect_ms", 0)) FILTER (WHERE ${known}))::float8 AS connect,
+             (AVG(COALESCE("tls_ms", 0)) FILTER (WHERE ${known}))::float8 AS tls,
+             (AVG(COALESCE("wait_ms", 0)) FILTER (WHERE ${known}))::float8 AS wait,
+             (AVG(COALESCE("transfer_ms", 0)) FILTER (WHERE ${known}))::float8 AS transfer
       FROM "WebsiteTick"
-      WHERE "website_id" = ${website.id} AND "createdAt" >= ${since}::timestamp
+      WHERE "website_id" = ${id} AND "createdAt" >= ${since}::timestamp
       GROUP BY 1
       ORDER BY 1
     `,
@@ -408,52 +463,72 @@ export async function getServiceDetail(
              (COUNT(*) FILTER (WHERE "status" = 'UP'))::int AS up,
              (COUNT(*) FILTER (WHERE "status" = 'DOWN'))::int AS down
       FROM "WebsiteTick"
-      WHERE "website_id" = ${website.id} AND "createdAt" >= ${since}::timestamp
+      WHERE "website_id" = ${id} AND "createdAt" >= ${since}::timestamp
     `,
-    findIncidents([website.id], new Date(now.getTime() - HISTORY_DAYS * DAY_MS)),
-    prismaClient.websiteTick.findMany({
-      where: { website_id: website.id },
-      orderBy: { createdAt: "desc" },
-      take: 100,
-      include: { Region: { select: { name: true } } },
+  ]);
+  const total = totals[0]!;
+  return {
+    series: series.map(toPoint),
+    stats: {
+      avgMs: total.avg_ms,
+      p95Ms: total.p95_ms,
+      minMs: total.min_ms,
+      maxMs: total.max_ms,
+      checks: total.up + total.down,
+      failed: total.down,
+      approximate: false,
+    },
+  };
+}
+
+/** The same from the hourly sums, for ranges longer than checks are kept. */
+async function fromHours(id: string, since: string, bucketSeconds: number): Promise<Figures> {
+  const [series, hours] = await Promise.all([
+    prismaClient.$queryRaw<SeriesRow[]>`
+      SELECT (floor(extract(epoch from "hour") / ${bucketSeconds}::int) * ${bucketSeconds}::int)::bigint AS t,
+             ROUND(SUM("sum_ms") / NULLIF(SUM("up"), 0))::int AS avg_ms,
+             MIN("min_ms")::int AS min_ms, MAX("max_ms")::int AS max_ms,
+             SUM("up")::int AS up, SUM("down")::int AS down, SUM("phased")::int AS phased,
+             (SUM("sum_dns") / NULLIF(SUM("phased"), 0))::float8 AS dns,
+             (SUM("sum_connect") / NULLIF(SUM("phased"), 0))::float8 AS connect,
+             (SUM("sum_tls") / NULLIF(SUM("phased"), 0))::float8 AS tls,
+             (SUM("sum_wait") / NULLIF(SUM("phased"), 0))::float8 AS wait,
+             (SUM("sum_transfer") / NULLIF(SUM("phased"), 0))::float8 AS transfer
+      FROM "HourlyStat"
+      WHERE "website_id" = ${id} AND "hour" >= ${since}::timestamp
+      GROUP BY 1
+      ORDER BY 1
+    `,
+    prismaClient.hourlyStat.findMany({
+      where: { website_id: id, hour: { gte: new Date(since) } },
+      select: { up: true, down: true, sum_ms: true, min_ms: true, max_ms: true, histogram: true },
     }),
   ]);
-
-  const stats = statsRows[0];
-
+  let up = 0;
+  let down = 0;
+  let sum = 0;
+  let min: number | null = null;
+  let max: number | null = null;
+  const histogram: number[] = [];
+  for (const hour of hours) {
+    up += hour.up;
+    down += hour.down;
+    sum += Number(hour.sum_ms);
+    if (hour.min_ms !== null) min = Math.min(min ?? Infinity, hour.min_ms);
+    if (hour.max_ms !== null) max = Math.max(max ?? 0, hour.max_ms);
+    for (const [index, count] of hour.histogram.entries()) histogram[index] = (histogram[index] ?? 0) + count;
+  }
   return {
-    service: summaries[0]!,
-    range,
-    series: seriesRows.map((row) => ({
-      t: new Date(Number(row.t) * 1000).toISOString(),
-      avgMs: row.avg_ms,
-      minMs: row.min_ms,
-      maxMs: row.max_ms,
-      up: row.up,
-      down: row.down,
-    })),
+    series: series.map(toPoint),
     stats: {
-      avgMs: stats?.avg_ms ?? null,
-      p95Ms: stats?.p95_ms ?? null,
-      minMs: stats?.min_ms ?? null,
-      maxMs: stats?.max_ms ?? null,
-      checks: (stats?.up ?? 0) + (stats?.down ?? 0),
-      failed: stats?.down ?? 0,
+      avgMs: up > 0 ? Math.round(sum / up) : null,
+      p95Ms: percentileOf(histogram, 0.95, min, max),
+      minMs: min,
+      maxMs: max,
+      checks: up + down,
+      failed: down,
+      approximate: true,
     },
-    // Outages that touch the chosen range: still open, or ended inside it.
-    incidents: incidents
-      .filter((incident) => incident.resolvedAt === null || incident.resolvedAt >= since)
-      .slice(0, 50),
-    checks: ticks.map((tick) => ({
-      id: tick.id,
-      at: tick.createdAt.toISOString(),
-      status: tick.status,
-      statusCode: tick.status_code,
-      statusText: tick.status_text,
-      ms: tick.response_time_ms,
-      region: tick.Region.name,
-      error: tick.error_message || null,
-    })),
   };
 }
 
@@ -478,9 +553,7 @@ export async function getPublicStatusPage(
         select: {
           website_id: true,
           label: true,
-          Website: {
-            select: { id: true, name: true, url: true, createdAt: true, project_id: true, project: { select: { name: true } } },
-          },
+          Website: { select: monitorColumns },
         },
       },
     },
@@ -530,7 +603,7 @@ export async function getPublicStatusPage(
     days: summary.days,
   }));
 
-  const reporting = services.filter((service) => service.status !== "pending");
+  const reporting = services.filter((service) => service.status === "up" || service.status === "down");
   const down = reporting.filter((service) => service.status === "down").length;
   const overall: OverallState =
     reporting.length === 0

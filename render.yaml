@@ -27,6 +27,7 @@ services:
         - apps/pusher/**
         - apps/worker/**
         - packages/store/**
+        - packages/checker/**
         - packages/redis-be/**
         - server.ts
         - render.yaml
@@ -54,9 +55,9 @@ services:
       # The worker proves itself to the API's alert route with this.
       - key: NOTIFY_SECRET
         generateValue: true
-      - key: SESSION_SECRET
-        generateValue: true
-      - key: JWT_SECRET
+      # Encrypts what monitors log in with. Changing it means entering those
+      # passwords and header values again.
+      - key: SECRETS_KEY
         generateValue: true
       # The free plan blocks outgoing mail ports, so alert emails are handed to
       # the web app over HTTPS and sent from there. The web app needs the same
