@@ -288,6 +288,16 @@ model Incident {
    */
   test           Boolean             @default(false)
   startedAt      DateTime            @default(now())
+  /**
+   * When it was opened: startedAt is the first failed check, which can be a
+   * while earlier. The levels' waits count from here.
+   */
+  openedAt       DateTime            @default(now())
+  /**
+   * The alert levels as they were when it opened, so changing them during an
+   * outage neither skips nor repeats one. Null: the ones saved now.
+   */
+  policy         Json?
   acknowledgedAt DateTime?
   acknowledgedBy String?
   resolvedAt     DateTime?
@@ -326,10 +336,18 @@ model IncidentRecipient {
   level         Int       @default(0)
   toldAt        DateTime  @default(now())
   unavailableAt DateTime?
+  /**
+   * A message that still has to reach them: what it says, when to try next and
+   * how often it was tried. All empty once it is sent.
+   */
+  sendAt        DateTime?
+  pending       Json?
+  tries         Int       @default(0)
   incident      Incident  @relation(fields: [incident_id], references: [id], onDelete: Cascade)
 
   @@unique([incident_id, email])
   @@unique([incident_id, channel_id])
+  @@index([sendAt])
 }
 
 // What happened during an incident, in order: its timeline.
@@ -393,6 +411,10 @@ model Website {
   successesToClose Int     @default(1)
 
   nextCheckAt   DateTime  @default(now())
+  /**
+   * Set while a check is queued or running, so it is not queued twice.
+   */
+  queuedAt      DateTime?
   pausedAt      DateTime?
   failStreak    Int       @default(0)
   passStreak    Int       @default(0)
@@ -525,6 +547,11 @@ model WebsiteTick {
   status_code   Int
   status_text   String
   error_message String?  @default("")
+  /**
+   * Brought forward to make sure of a change. It says nothing about the time
+   * in between, so it is left out of uptime.
+   */
+  recheck       Boolean  @default(false)
   website_id    String
   region_id     String
   createdAt     DateTime @default(now())
