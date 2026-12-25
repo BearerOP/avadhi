@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { claimDue, keepHouse, percentileOf, pruneChecks, rebuildHours, recordCheck } from "store/checks";
 import { getServiceDetail, monitorColumns, summarizeServices } from "store/metrics";
 import { call, cleanUp, db, mails, person, RUN, type Person } from "./setup";
+import { allSent } from "../utils/escalation";
 
 let owner: Person;
 let org = "";
@@ -137,7 +138,11 @@ describe("a monitor's checks", () => {
     recordCheck({ websiteId: id, regionId: region, at: when, up, ms, statusCode: up ? 200 : 500, statusText: "", cause: up ? null : "HTTP 500", phases: { dns: 10, connect: 20, tls: null, wait: 60, transfer: 10 }, certExpiresAt: null });
   const row = () => db.website.findUniqueOrThrow({ where: { id }, select: monitorColumns });
   const state = async () => (await summarizeServices([await row()]))[0]!;
-  const report = (event: string, more = {}) => call(null, "POST", "/incident/report", { websiteId: id, event, ...more }, { "x-notify-secret": "test-secret" });
+  const report = async (event: string, more = {}) => {
+    const answer = await call(null, "POST", "/incident/report", { websiteId: id, event, ...more }, { "x-notify-secret": "test-secret" });
+    await allSent();
+    return answer;
+  };
 
   beforeEach(async () => {
     const created = await add({ url: at("/"), failuresToAlert: 2, successesToClose: 2 });

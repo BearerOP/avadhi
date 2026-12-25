@@ -1,154 +1,185 @@
 import { randomBytes } from "node:crypto";
 import type { Prisma } from "store/client";
 import { prismaClient } from "store/client";
+import { channelMessage, mailFor, type Notice } from "./alert-messages";
+import { invalidate } from "./cache";
+import { insist, postTo } from "./channels";
 import { sendMail } from "./notifier";
-import { escapeHtml } from "./mail-layout";
-import { generateDowntimeAlertHTML } from "./email-templates";
+import { alertContext, levelsOf, policyFor, resolveStep, wholeTeam, type AlertContext, type Target } from "./policy";
 
-// Incidents and who is told about them.
+// Incidents: opening, climbing the alert levels, and closing.
 //
 // An incident opens when enough checks in a row have failed and closes when
-// enough have passed; how many is each monitor's own setting. While it is open and nobody has acknowledged it, it climbs
-// its project's escalation levels: each level names some addresses and how
-// many minutes after the start they are told. Acknowledging stops the climb;
-// recovery is told to everyone who was alerted.
+// enough have passed; how many is each monitor's own setting. While it is open
+// and nobody has acknowledged it, it climbs its levels (utils/policy.ts).
+// Everything that happens to it is written to its timeline.
 
-export const MAX_STEPS = 5;
-export const MAX_ADDRESSES = 5;
-export const MAX_WAIT_MINUTES = 24 * 60;
+/** A test nobody ended ends by itself. */
+const TEST_MINUTES = 30;
+/** Emails handed over at the same time. */
+const AT_ONCE = 5;
 
-export interface Step {
-  position: number;
-  afterMinutes: number;
-  emails: string[];
+const withContext = { Website: { select: alertContext }, recipients: true } satisfies Prisma.IncidentInclude;
+type Incident = Prisma.IncidentGetPayload<{ include: typeof withContext }>;
+
+export type EventKind = "opened" | "told" | "failed" | "acknowledged" | "unavailable" | "resolved" | "comment";
+
+export const note = (incidentId: string, kind: EventKind, entry: { actor?: string | null; text?: string; level?: number } = {}) =>
+  prismaClient.incidentEvent.create({ data: { incident_id: incidentId, kind, ...entry } });
+
+// Messages go out after the answer to whoever caused them: a mail server or a
+// channel that hangs holds up neither the checks nor the other incidents.
+const sending = new Set<Promise<void>>();
+function inBackground(work: () => Promise<void>) {
+  const job: Promise<void> = work()
+    .catch((error) => console.error("Sending alerts failed:", error))
+    .finally(() => sending.delete(job));
+  sending.add(job);
 }
-
-/** Where links in emails point: the web app, not this API. */
-export const webOrigin = () => {
-  if (process.env.WEB_URL) return process.env.WEB_URL.replace(/\/+$/, "");
-  try {
-    if (process.env.MAIL_RELAY_URL) return new URL(process.env.MAIL_RELAY_URL).origin;
-  } catch {
-    // Falls through to the public address.
-  }
-  return "https://avadhi.bearerop.in";
+/** Resolves when everything that was being sent has been. */
+export const allSent = async () => {
+  while (sending.size > 0) await Promise.all(sending);
 };
 
+const monitorOf = (website: AlertContext): Notice["monitor"] => ({ id: website.id, name: website.name, url: website.url, project: website.project?.name ?? null });
 
-/** A project's levels in order; with none saved, its team at once. */
-export function effectiveSteps(saved: Step[], fallback: string[]): Step[] {
-  const steps = [...saved].sort((a, b) => a.position - b.position).filter((step) => step.emails.length > 0);
-  if (steps.length > 0) return steps;
-  return fallback.length > 0 ? [{ position: 1, afterMinutes: 0, emails: fallback }] : [];
+/** Tells everyone at once, a few emails at a time, and returns who could not be reached. */
+export async function tell(targets: (Target & { token?: string })[], notice: Notice): Promise<string[]> {
+  const failed: string[] = [];
+  const people = targets.filter((target) => target.kind === "person");
+  const channels = targets.filter((target) => target.kind === "channel");
+  const queue = [...people];
+  const mailer = async () => {
+    for (let person = queue.shift(); person; person = queue.shift()) {
+      const { email, name, token, member } = person;
+      const mail = mailFor(notice, { token, member });
+      const problem = await insist(async () => ((await sendMail(email, mail.subject, mail.text, mail.html)) ? null : { problem: "The email could not be sent" }));
+      if (problem) failed.push(`${name}: ${problem}`);
+    }
+  };
+  await Promise.all([
+    ...Array.from({ length: AT_ONCE }, mailer),
+    ...channels.map(async (channel) => {
+      const problem = await postTo(channel.id, channelMessage(notice, channel.token));
+      if (problem) failed.push(`${channel.name}: ${problem}`);
+    }),
+  ]);
+  return failed;
 }
 
-/** What is read of a service to know who hears about it. */
-export const alertContext = {
-  id: true,
-  name: true,
-  url: true,
-  project: {
-    select: {
-      name: true,
-      escalation: true,
-      team: {
-        select: {
-          members: { where: { role: { in: ["LEAD", "RESPONDER"] } }, orderBy: { createdAt: "asc" }, select: { user: { select: { email: true } } } },
-          organization: { select: { members: { where: { role: "OWNER" }, select: { user: { select: { email: true } } } } } },
-        },
-      },
-    },
-  },
-} satisfies Prisma.WebsiteSelect;
-
-const MAX_DEFAULT = 20;
-type Reached = { user: { email: string } }[];
-
-/** The team's leads and responders, or the organization's owners when it has none. */
-export function defaultRecipients(team: { members: Reached; organization: { members: Reached } } | null | undefined): string[] {
-  const people = team?.members.length ? team.members : (team?.organization.members ?? []);
-  return people.map((member) => member.user.email).slice(0, MAX_DEFAULT);
+function noticeOf(incident: Incident, kind: Notice["kind"], more: Partial<Notice> = {}): Notice {
+  return {
+    kind,
+    org: incident.Website.project?.team?.organization.slug ?? "",
+    monitor: monitorOf(incident.Website),
+    incident: { id: incident.id, startedAt: incident.startedAt, cause: incident.cause, statusCode: incident.status_code, test: incident.test },
+    at: new Date(),
+    ...more,
+  };
 }
 
-const withContext = { Website: { select: alertContext } } satisfies Prisma.IncidentInclude;
-
-/** Someone left the organization: their address leaves its alert levels too. */
-export async function dropAddress(orgId: string, email: string) {
-  const affected = await prismaClient.project.findMany({
-    where: { team: { org_id: orgId }, escalation: { some: { emails: { has: email.toLowerCase() } } } },
-    select: { id: true, escalation: { orderBy: { position: "asc" } } },
+const deliver = (incident: { id: string }, targets: (Target & { token?: string })[], notice: Notice) =>
+  inBackground(async () => {
+    const failed = await tell(targets, notice);
+    if (failed.length > 0) await note(incident.id, "failed", { text: failed.join("; ").slice(0, 1000) });
   });
-  for (const project of affected) {
-    const steps = project.escalation
-      .map((step) => ({ afterMinutes: step.afterMinutes, emails: step.emails.filter((entry) => entry !== email.toLowerCase()) }))
-      .filter((step) => step.emails.length > 0)
-      // Whoever is first now is told at once.
-      .map((step, index) => ({ project_id: project.id, position: index + 1, ...step, afterMinutes: index === 0 ? 0 : step.afterMinutes }));
-    await prismaClient.$transaction([
-      prismaClient.escalationStep.deleteMany({ where: { project_id: project.id } }),
-      prismaClient.escalationStep.createMany({ data: steps }),
-    ]);
-  }
+
+const newLink = () => randomBytes(24).toString("base64url");
+const sameTarget = (target: Target) => (recipient: { email: string | null; channel_id: string | null }) =>
+  target.kind === "person" ? recipient.email === target.email : recipient.channel_id === target.id;
+
+/** Gives everyone told a link of their own; someone told before keeps theirs. */
+async function withLinks(incident: Incident, targets: Target[], level: number) {
+  return Promise.all(
+    targets.map(async (target) => {
+      const key = target.kind === "person" ? { email: target.email } : { channel_id: target.id };
+      const where =
+        target.kind === "person"
+          ? { incident_id_email: { incident_id: incident.id, email: target.email } }
+          : { incident_id_channel_id: { incident_id: incident.id, channel_id: target.id } };
+      const { token } = await prismaClient.incidentRecipient.upsert({
+        where,
+        update: { toldAt: new Date(), level },
+        create: { incident_id: incident.id, ...key, name: target.name, token: newLink(), level },
+        select: { token: true },
+      });
+      return { ...target, token };
+    })
+  );
 }
 
-type OpenIncident = NonNullable<Awaited<ReturnType<typeof findOpen>>>;
-
-const findOpen = (id: string) => prismaClient.incident.findUnique({ where: { id }, include: withContext });
+const names = (targets: Target[]) => targets.map((target) => target.name).join(", ");
 
 /**
- * Tells every level that is due and not yet told. The level is claimed in the
- * database first, so two runs at once cannot both send the same alert.
+ * Tells every level that is due and not yet told; with `when` set to "next",
+ * the next one whether it is due or not. The level is claimed in the database
+ * first, so two runs at once cannot both send the same alert.
  */
-async function escalate(incident: OpenIncident, now: Date) {
-  if (incident.resolvedAt || incident.acknowledgedAt) return;
-  const steps = effectiveSteps(incident.Website.project?.escalation ?? [], defaultRecipients(incident.Website.project?.team));
-  const due = steps.filter(
-    (step) => step.position > incident.level && incident.startedAt.getTime() + step.afterMinutes * 60_000 <= now.getTime()
-  );
-  if (due.length === 0) return;
+async function climb(incident: Incident, when: Date | "next") {
+  const { project } = incident.Website;
+  const team = project?.team;
+  const policy = policyFor(project);
+  const levels = levelsOf(policy);
+  const away = incident.recipients.filter((recipient) => recipient.unavailableAt);
+  const available = (targets: Target[]) => targets.filter((target) => !away.some(sameTarget(target)));
 
-  const level = Math.max(...due.map((step) => step.position));
-  const recipients = [...new Set(due.flatMap((step) => step.emails))];
+  let level = incident.level;
+  let skip = when === "next";
+  for (;;) {
+    const waiting = levels.filter((entry) => entry.level > level);
+    let due = when === "next" ? [] : waiting.filter((entry) => incident.startedAt.getTime() + entry.afterMinutes * 60_000 <= when.getTime());
+    if (due.length === 0 && skip) due = waiting.slice(0, 1);
+    if (due.length === 0) break;
+
+    const reached = due.at(-1)!;
+    const targets = available([...new Map(due.flatMap((step) => resolveStep(step, team)).map((target) => [target.kind === "person" ? target.email : target.id, target])).values()]);
+    const emails = targets.flatMap((target) => (target.kind === "person" ? [target.email] : []));
+    const claimed = await prismaClient.incident.updateMany({
+      where: { id: incident.id, level, resolvedAt: null, acknowledgedAt: null },
+      data: { level: reached.level, notified: [...new Set([...incident.notified, ...emails])] },
+    });
+    if (claimed.count === 0) return;
+
+    const first = level === 0;
+    level = reached.level;
+    // Everyone on it is gone or unavailable: on to the next one at once.
+    if (targets.length === 0) {
+      skip = true;
+      continue;
+    }
+    const count = policy.steps.length;
+    const place = ((level - 1) % count) + 1;
+    await note(incident.id, "told", { level, text: names(targets) });
+    deliver(incident, await withLinks(incident, targets, level), noticeOf(incident, first ? "down" : "still", { level: `${place} of ${count}${reached.round > 1 ? `, round ${reached.round}` : ""}` }));
+    return;
+  }
+
+  // No level is left and someone still has to be found.
+  if (!skip || incident.teamToldAt) return;
+  const targets = available(wholeTeam(team));
   const claimed = await prismaClient.incident.updateMany({
-    where: { id: incident.id, level: incident.level, resolvedAt: null, acknowledgedAt: null },
-    data: { level, notified: [...new Set([...incident.notified, ...recipients])] },
+    where: { id: incident.id, teamToldAt: null, resolvedAt: null, acknowledgedAt: null },
+    data: { teamToldAt: new Date(), notified: [...new Set([...incident.notified, ...targets.flatMap((target) => (target.kind === "person" ? [target.email] : []))])] },
   });
-  if (claimed.count === 0) return;
+  if (claimed.count === 0 || targets.length === 0) return;
+  await note(incident.id, "told", { level, text: `The whole team, because nobody else is available: ${names(targets)}` });
+  deliver(incident, await withLinks(incident, targets, level), noticeOf(incident, incident.level === 0 ? "down" : "everyone"));
+}
 
-  const { name, url } = incident.Website;
-  const minutes = Math.max(0, Math.round((now.getTime() - incident.startedAt.getTime()) / 60_000));
-  const first = incident.level === 0;
-  const subject = first ? `${name} - Downtime Alert` : `Escalated to level ${level}: ${name} is still down`;
-  const more = steps.some((step) => step.position > level);
-  const notes = first
-    ? `Acknowledge this incident to tell the others you are on it${more ? " and to stop it from being escalated" : ""}.`
-    : `Nobody has acknowledged this incident ${minutes} minutes after it began, so it has been escalated to level ${level}. Acknowledge it to stop further escalation.`;
-  const ackUrl = `${webOrigin()}/ack/${incident.ackToken}`;
-  // The template inserts these as they are, and names are the owner's own text.
-  const html = generateDowntimeAlertHTML({
-    service_name: escapeHtml(name),
-    detected_at: incident.startedAt.toISOString(),
-    timezone: "UTC",
-    incident_id: incident.id.slice(0, 8),
-    incident_url: ackUrl,
-    check_name: escapeHtml(incident.Website.project?.name ?? "HTTP check"),
-    target_url: escapeHtml(url),
-    region: process.env.REGION_ID || "default",
-    environment: "Production",
-    outage_duration_human: minutes === 0 ? "Just now" : `${minutes} minutes`,
-    outage_duration_seconds: minutes * 60,
-    current_status: "DOWN",
-    status_code: incident.status_code ?? 0,
-    error_summary: escapeHtml(incident.cause || "The service did not answer"),
-    affected_checks: "HTTP check",
-    notes_or_preliminary_rca: notes,
-    org_name: "Avadhi",
-    org_address: "avadhi.bearerop.in",
-  });
-  const text = `${name} (${url}) is down: ${incident.cause || "no answer"}. ${notes} ${ackUrl}`;
-
-  await Promise.all(recipients.map((to) => sendMail(to, subject, text, html)));
-  console.log(`Incident ${incident.id}: level ${level} told ${recipients.length} address(es)`);
+async function open(data: Prisma.IncidentUncheckedCreateInput, text: string, actor: string | null) {
+  let created: Incident;
+  try {
+    created = await prismaClient.incident.create({ data, include: withContext });
+  } catch (error: any) {
+    // Another one was opened between the look before and this write.
+    if (error?.code === "P2002") return null;
+    throw error;
+  }
+  await prismaClient.incidentEvent.create({ data: { incident_id: created.id, kind: "opened", text, actor, at: created.startedAt } });
+  const orgId = created.Website.project?.team?.organization.id;
+  if (orgId) invalidate(orgId);
+  await climb(created, new Date());
+  return created.id;
 }
 
 /** It is down. Opens an incident unless one is open, and tells level 1. */
@@ -156,110 +187,112 @@ export async function reportDown(websiteId: string, cause: string, statusCode: n
   // Paused while its last check was still running.
   const watched = await prismaClient.website.count({ where: { id: websiteId, pausedAt: null, OR: [{ project_id: null }, { project: { pausedAt: null } }] } });
   if (watched === 0) return null;
-  const open = await prismaClient.incident.findFirst({ where: { website_id: websiteId, resolvedAt: null }, select: { id: true } });
-  if (open) return open.id;
-
-  let created: OpenIncident;
-  try {
-    created = await prismaClient.incident.create({
-      data: {
-        website_id: websiteId,
-        // It began with the first failed check, not with the one that made sure.
-        ...(since ? { startedAt: since } : {}),
-        cause: cause.slice(0, 300),
-        status_code: statusCode,
-        ackToken: randomBytes(24).toString("base64url"),
-      },
-      include: withContext,
-    });
-  } catch (error: any) {
-    // Another failed check opened it between the look above and this write.
-    if (error?.code === "P2002") return null;
-    throw error;
-  }
-  await escalate(created, new Date());
-  return created.id;
+  const existing = await prismaClient.incident.findFirst({ where: { website_id: websiteId, resolvedAt: null, test: false }, select: { id: true } });
+  if (existing) return existing.id;
+  // It began with the first failed check, not with the one that made sure.
+  return open({ website_id: websiteId, ...(since ? { startedAt: since } : {}), cause: cause.slice(0, 300), status_code: statusCode, ackToken: newLink() }, cause.slice(0, 300), null);
 }
 
-/** A good check. Closes what is open and tells everyone who was alerted. */
-export async function reportUp(websiteId: string) {
-  const open = await prismaClient.incident.findMany({ where: { website_id: websiteId, resolvedAt: null }, include: withContext });
-  const now = new Date();
-  for (const incident of open) {
-    const closed = await prismaClient.incident.updateMany({ where: { id: incident.id, resolvedAt: null }, data: { resolvedAt: now } });
-    if (closed.count === 0 || incident.notified.length === 0) continue;
+/** Goes the whole way a real alert goes. Null when a test is already running. */
+export const startTest = (websiteId: string, actor: string) =>
+  open({ website_id: websiteId, test: true, cause: `Started by ${actor}`, ackToken: newLink() }, "Test alert", actor);
 
-    const { name, url } = incident.Website;
-    const minutes = Math.max(1, Math.round((now.getTime() - incident.startedAt.getTime()) / 60_000));
-    const subject = `${name} is back up`;
-    const text = `${name} (${url}) answered again after about ${minutes} minutes. The incident is closed.`;
-    const html = `<div style="font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#111827">
-<p style="margin:0 0 8px"><strong style="color:#0d9488">${escapeHtml(name)} is back up.</strong></p>
-<p style="margin:0 0 8px">It answered again after about ${minutes} minutes. The incident is closed.</p>
-<p style="margin:0;color:#6b7280;font-size:13px">${escapeHtml(url)} · Avadhi</p></div>`;
-    await Promise.all(incident.notified.map((to) => sendMail(to, subject, text, html)));
-  }
+/** Closes one and tells everyone who was alerted, except whoever said they are unavailable. */
+async function close(incident: Incident, kind: "up" | "closed" | "test-over", text: string, actor?: string) {
+  const at = new Date();
+  const closed = await prismaClient.incident.updateMany({ where: { id: incident.id, resolvedAt: null }, data: { resolvedAt: at } });
+  if (closed.count === 0) return false;
+  await note(incident.id, "resolved", { actor, text });
+  const team = incident.Website.project?.team;
+  if (team) invalidate(team.organization.id);
+
+  const away = new Set(incident.recipients.filter((recipient) => recipient.unavailableAt).map((recipient) => recipient.email));
+  const members = new Set((team?.organization.members ?? []).map((member) => member.user.email.toLowerCase()));
+  const people = incident.notified.filter((email) => !away.has(email)).map((email): Target => ({ kind: "person", email, name: email, member: members.has(email.toLowerCase()) }));
+  const channels = toldChannels(incident);
+  if (people.length + channels.length > 0) deliver(incident, [...people, ...channels], noticeOf(incident, kind, { actor, at }));
+  return true;
+}
+
+const toldChannels = (incident: Incident) =>
+  incident.recipients.flatMap((recipient): Target[] => (recipient.channel_id ? [{ kind: "channel", id: recipient.channel_id, name: recipient.name }] : []));
+
+const read = (where: Prisma.IncidentWhereUniqueInput) => prismaClient.incident.findUnique({ where, include: withContext });
+
+/** A good check: what is open is over. */
+export async function reportUp(websiteId: string) {
+  const incidents = await prismaClient.incident.findMany({ where: { website_id: websiteId, resolvedAt: null, test: false }, include: withContext });
+  for (const incident of incidents) await close(incident, "up", "It answered again");
+}
+
+/**
+ * Closed by hand. If the monitor is in fact still down, the checks have to
+ * make sure of it afresh before a new incident opens.
+ */
+export async function resolve(id: string, actor: string) {
+  const incident = await read({ id });
+  if (!incident || incident.resolvedAt) return false;
+  if (!incident.test) await prismaClient.website.update({ where: { id: incident.website_id }, data: { failStreak: 0, passStreak: 0, failingSince: null, nextCheckAt: new Date() }, select: { id: true } });
+  return close(incident, incident.test ? "test-over" : "closed", incident.test ? "Ended the test" : "Closed by hand", actor);
 }
 
 /** Paused: what is open is closed without telling anyone, and nothing counts from before. */
 export async function closeQuietly(where: Prisma.WebsiteWhereInput) {
   const now = new Date();
+  const open = await prismaClient.incident.findMany({ where: { resolvedAt: null, Website: where }, select: { id: true } });
+  const ids = open.map((incident) => incident.id);
   await prismaClient.$transaction([
-    prismaClient.incident.updateMany({ where: { resolvedAt: null, Website: where }, data: { resolvedAt: now } }),
+    prismaClient.incidentEvent.createMany({ data: ids.map((id) => ({ incident_id: id, kind: "resolved", text: "The monitor was paused" })) }),
+    prismaClient.incident.updateMany({ where: { id: { in: ids }, resolvedAt: null }, data: { resolvedAt: now } }),
     prismaClient.website.updateMany({ where, data: { failStreak: 0, passStreak: 0, failingSince: null, nextCheckAt: now } }),
   ]);
 }
 
-/** Raises every open, unacknowledged incident whose next level is due. */
+/** Raises every open, unacknowledged incident whose next level is due, and ends old tests. */
 export async function escalateDue(now = new Date()) {
-  const open = await prismaClient.incident.findMany({
-    where: { resolvedAt: null, acknowledgedAt: null },
-    include: withContext,
-    take: 200,
-  });
-  for (const incident of open) {
+  const waiting = await prismaClient.incident.findMany({ where: { resolvedAt: null, acknowledgedAt: null }, include: withContext, take: 200 });
+  for (const incident of waiting) {
     try {
-      await escalate(incident, now);
+      await climb(incident, now);
     } catch (error) {
       console.error(`Escalating incident ${incident.id} failed:`, error);
     }
   }
+  const old = await prismaClient.incident.findMany({ where: { test: true, resolvedAt: null, startedAt: { lt: new Date(now.getTime() - TEST_MINUTES * 60_000) } }, include: withContext });
+  for (const incident of old) await close(incident, "test-over", `Ended by itself after ${TEST_MINUTES} minutes`);
 }
 
-/** Marks an open incident as acknowledged. False when there was nothing to mark. */
-export async function acknowledge(where: { id: string } | { ackToken: string }) {
+/** Someone is on it: no further level is told. False when there was nothing to acknowledge. */
+export async function acknowledge(id: string, actor: string) {
   const result = await prismaClient.incident.updateMany({
-    where: { ...where, resolvedAt: null, acknowledgedAt: null },
-    data: { acknowledgedAt: new Date() },
+    where: { id, resolvedAt: null, acknowledgedAt: null },
+    data: { acknowledgedAt: new Date(), acknowledgedBy: actor },
   });
-  return result.count > 0;
+  if (result.count === 0) return false;
+  await note(id, "acknowledged", { actor });
+  const incident = await read({ id });
+  if (incident) {
+    const channels = toldChannels(incident);
+    if (channels.length > 0) deliver(incident, channels, noticeOf(incident, "acknowledged", { actor }));
+  }
+  return true;
 }
 
-export const ADDRESS = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
-
-/** Checks an escalation policy as sent by the dashboard. */
-export function cleanSteps(input: unknown): { steps: Omit<Step, "position">[] } | { error: string } {
-  if (!Array.isArray(input)) return { error: "Send the levels as a list" };
-  if (input.length > MAX_STEPS) return { error: `Use at most ${MAX_STEPS} levels` };
-
-  const steps: Omit<Step, "position">[] = [];
-  let previous = -1;
-  for (const [index, entry] of input.entries()) {
-    const level = index + 1;
-    const afterMinutes = index === 0 ? 0 : Number(entry?.afterMinutes);
-    if (!Number.isInteger(afterMinutes) || afterMinutes < 0 || afterMinutes > MAX_WAIT_MINUTES) {
-      return { error: `Level ${level}: the wait must be between 0 and ${MAX_WAIT_MINUTES} minutes` };
-    }
-    if (afterMinutes <= previous) return { error: `Level ${level} must wait longer than level ${level - 1}` };
-    previous = afterMinutes;
-
-    const raw: unknown[] = Array.isArray(entry?.emails) ? entry.emails : [];
-    const emails = [...new Set(raw.map((value) => String(value).trim().toLowerCase()).filter(Boolean))];
-    if (emails.length === 0) return { error: `Level ${level} needs at least one address` };
-    if (emails.length > MAX_ADDRESSES) return { error: `Level ${level}: use at most ${MAX_ADDRESSES} addresses` };
-    const bad = emails.find((email) => email.length > 254 || !ADDRESS.test(email));
-    if (bad) return { error: `Level ${level}: "${bad.slice(0, 60)}" is not an email address` };
-    steps.push({ afterMinutes, emails });
-  }
-  return { steps };
+/**
+ * Someone cannot take it. Once that is so for every person told on the current
+ * level, waiting for its time is pointless: the next level is told at once.
+ */
+export async function stepAside(recipientId: string) {
+  const marked = await prismaClient.incidentRecipient.updateMany({
+    where: { id: recipientId, email: { not: null }, unavailableAt: null, incident: { resolvedAt: null, acknowledgedAt: null } },
+    data: { unavailableAt: new Date() },
+  });
+  if (marked.count === 0) return false;
+  const { incident_id, name } = await prismaClient.incidentRecipient.findUniqueOrThrow({ where: { id: recipientId } });
+  await note(incident_id, "unavailable", { actor: name });
+  const incident = await read({ id: incident_id });
+  if (!incident || incident.resolvedAt || incident.acknowledgedAt) return true;
+  const asked = incident.recipients.filter((recipient) => recipient.email);
+  if (asked.every((recipient) => recipient.unavailableAt)) await climb(incident, "next");
+  return true;
 }

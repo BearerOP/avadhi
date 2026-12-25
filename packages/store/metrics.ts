@@ -65,6 +65,7 @@ export interface ServiceSummary {
 }
 
 export interface Incident {
+  id: string;
   websiteId: string;
   startedAt: string;
   /** null while the outage is still going on. */
@@ -197,12 +198,13 @@ export function lastDays(count: number, now = new Date()): string[] {
 export async function findIncidents(websiteIds: string[], since: Date): Promise<Incident[]> {
   if (websiteIds.length === 0) return [];
   const rows = await prismaClient.incident.findMany({
-    where: { website_id: { in: websiteIds }, OR: [{ resolvedAt: null }, { resolvedAt: { gte: since } }] },
+    where: { test: false, website_id: { in: websiteIds }, OR: [{ resolvedAt: null }, { resolvedAt: { gte: since } }] },
     orderBy: { startedAt: "desc" },
-    select: { website_id: true, startedAt: true, resolvedAt: true, status_code: true, cause: true },
+    select: { id: true, website_id: true, startedAt: true, resolvedAt: true, status_code: true, cause: true },
     take: 2000,
   });
   return rows.map((row) => ({
+    id: row.id,
     websiteId: row.website_id,
     startedAt: row.startedAt.toISOString(),
     resolvedAt: row.resolvedAt?.toISOString() ?? null,

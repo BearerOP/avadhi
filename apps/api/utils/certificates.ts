@@ -1,0 +1,39 @@
+import { prismaClient } from "store/client";
+import { tell } from "./escalation";
+import { alertContext, policyFor, resolveStep, wholeTeam } from "./policy";
+
+// Certificates that are about to expire. The checks note each one's date; here
+// the first alert level is told 14, 7 and 1 days ahead, once each.
+
+const DAY_MS = 86_400_000;
+const WARN_DAYS = [1, 7, 14] as const;
+
+export async function warnCertificates(now = new Date()) {
+  const first = new Date(now.getTime() + WARN_DAYS.at(-1)! * DAY_MS);
+  // Renewed: the next one is warned about from the start.
+  await prismaClient.website.updateMany({ where: { certWarned: { not: null }, certExpiresAt: { gt: first } }, data: { certWarned: null } });
+
+  const near = await prismaClient.website.findMany({
+    where: { certExpiresAt: { gt: now, lte: first }, pausedAt: null, project: { pausedAt: null } },
+    select: { ...alertContext, certExpiresAt: true, certWarned: true },
+  });
+  for (const { certExpiresAt, certWarned, ...website } of near) {
+    const left = certExpiresAt!.getTime() - now.getTime();
+    const days = WARN_DAYS.find((entry) => left <= entry * DAY_MS)!;
+    if (certWarned !== null && certWarned <= days) continue;
+    const claimed = await prismaClient.website.updateMany({ where: { id: website.id, certWarned }, data: { certWarned: days } });
+    const team = website.project?.team;
+    if (claimed.count === 0 || !team) continue;
+
+    const [level] = policyFor(website.project).steps;
+    const targets = level ? resolveStep(level, team) : [];
+    const failed = await tell(targets.length > 0 ? targets : wholeTeam(team), {
+      kind: "certificate",
+      org: team.organization.slug,
+      monitor: { id: website.id, name: website.name, url: website.url, project: website.project!.name },
+      at: now,
+      certExpiresAt: certExpiresAt!,
+    });
+    if (failed.length > 0) console.error(`Certificate warning for ${website.id}: ${failed.length} could not be told`);
+  }
+}

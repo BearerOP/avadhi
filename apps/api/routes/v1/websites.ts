@@ -10,7 +10,8 @@ import { HttpError, handle, valid } from "../../utils/http";
 import { readMonitor, toForm, toRow } from "../../utils/monitor";
 import { cleanName, readPaused } from "../../utils/validate";
 import { readSiteMeta } from "../../utils/site-meta";
-import { alertContext, closeQuietly, defaultRecipients, effectiveSteps } from "../../utils/escalation";
+import { closeQuietly, startTest } from "../../utils/escalation";
+import { alertContext, describeLevels, policyFor } from "../../utils/policy";
 
 const websitesRouter = Router();
 websitesRouter.use(nextAuthSessionAuth);
@@ -245,31 +246,52 @@ websitesRouter.get(
   })
 );
 
-// The stored incident that is open for this service, if any: what the
-// dashboard needs to show who has been told and to acknowledge it.
+// The incident that is open for this monitor, if any, the test that is running,
+// and who would be told, level by level.
 websitesRouter.get(
   "/:id/incident",
   handle(async (req) => {
     const { website } = await websiteFor(await accessOf(req.userId!), req.params.id as string, "team.view");
-    const [context, open] = await Promise.all([
-      prismaClient.website.findUnique({ where: { id: website.id }, select: alertContext }),
-      prismaClient.incident.findFirst({
+    const [{ project }, running] = await Promise.all([
+      prismaClient.website.findUniqueOrThrow({ where: { id: website.id }, select: alertContext }),
+      prismaClient.incident.findMany({
         where: { website_id: website.id, resolvedAt: null },
-        orderBy: { startedAt: "desc" },
-        select: { id: true, startedAt: true, acknowledgedAt: true, level: true, notified: true },
+        select: { id: true, test: true, startedAt: true, acknowledgedAt: true, acknowledgedBy: true, level: true, _count: { select: { recipients: true } } },
       }),
     ]);
+    const policy = policyFor(project);
+    const open = running.find((incident) => !incident.test);
     return {
-      levels: Math.max(1, effectiveSteps(context?.project?.escalation ?? [], defaultRecipients(context?.project?.team)).length),
-      open: open && {
-        id: open.id,
-        startedAt: open.startedAt.toISOString(),
-        acknowledgedAt: open.acknowledgedAt?.toISOString() ?? null,
-        level: open.level,
-        notified: open.notified.length,
-      },
+      levels: policy.steps.length,
+      who: describeLevels(policy, project?.team),
+      test: running.find((incident) => incident.test)?.id ?? null,
+      open: open
+        ? {
+            id: open.id,
+            startedAt: open.startedAt.toISOString(),
+            acknowledgedAt: open.acknowledgedAt?.toISOString() ?? null,
+            acknowledgedBy: open.acknowledgedBy,
+            level: open.level === 0 ? 0 : ((open.level - 1) % policy.steps.length) + 1,
+            notified: open._count.recipients,
+          }
+        : null,
     };
   })
+);
+
+const TEST_ALERTS_AN_HOUR = 6;
+
+// Sends a real alert that says it is a test, by the whole way a real one goes.
+websitesRouter.post(
+  "/:id/test-alert",
+  handle(async (req) => {
+    const { website, team } = await websiteFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
+    const recent = await prismaClient.incident.count({ where: { test: true, startedAt: { gt: new Date(Date.now() - 3_600_000) }, Website: { project: { team_id: team.id } } } });
+    if (recent >= TEST_ALERTS_AN_HOUR) throw new HttpError(429, `A team can send ${TEST_ALERTS_AN_HOUR} test alerts an hour`);
+    const id = await startTest(website.id, req.user.name || req.user.email);
+    if (!id) throw new HttpError(409, "A test is already running for this monitor");
+    return { id };
+  }, 201)
 );
 
 export default websitesRouter;

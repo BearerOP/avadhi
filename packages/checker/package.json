@@ -5,6 +5,7 @@
   "exports": {
     ".": "./index.ts",
     "./guard": "./guard.ts",
+    "./http": "./http.ts",
     "./secrets": "./secrets.ts"
   },
   "scripts": {

@@ -4,6 +4,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import v1Router from "./routes/v1/index";
 import 'dotenv/config';
+import { warnCertificates } from "./utils/certificates";
 import { escalateDue } from "./utils/escalation";
 import { adoptOrphans } from "./utils/orgs";
 
@@ -73,6 +74,12 @@ setInterval(async () => {
     escalating = false;
   }
 }, 60_000);
+
+// Certificates that expire soon, once an hour. Each warning is claimed in the
+// database, so a restart does not send it again.
+const certificates = () => warnCertificates().catch((error) => console.error("Certificate warnings failed:", error));
+setTimeout(certificates, 60_000);
+setInterval(certificates, 60 * 60_000);
 
 const port = process.env.PORT || 8000;
 

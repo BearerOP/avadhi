@@ -5,7 +5,10 @@ import { accessOf, projectFor } from "../../utils/access";
 import { invalidate } from "../../utils/cache";
 import { HttpError, handle, valid } from "../../utils/http";
 import { cleanName, readPaused } from "../../utils/validate";
-import { alertContext, cleanSteps, closeQuietly, defaultRecipients, effectiveSteps } from "../../utils/escalation";
+import { closeQuietly } from "../../utils/escalation";
+import { audit } from "../../utils/orgs";
+import { DEFAULT_POLICY, alertContext, describeLevels, readPolicy, savePolicy, savedPolicy } from "../../utils/policy";
+import { choicesOf, readTeam } from "./teams";
 
 // Projects group services. They are created with their first service (POST
 // /website) and removed with their last, so only renaming, moving to another
@@ -34,6 +37,8 @@ projectsRouter.patch(
       await prismaClient.statusPageService.deleteMany({
         where: { Website: { project_id: project.id }, StatusPage: { team_id: { not: data.team_id } } },
       });
+      // Nor may levels that name the old team's channels and people stay.
+      await prismaClient.escalationStep.deleteMany({ where: { project_id: project.id } });
     }
     invalidate(team.orgId);
   })
@@ -62,35 +67,36 @@ projectsRouter.delete(
   })
 );
 
-// Who is alerted when a service of this project goes down, level by level.
+// Who is alerted when a monitor of this project goes down: its own levels, or
+// its team's while it has none.
 projectsRouter.get(
   "/:id/escalation",
   handle(async (req) => {
-    const { project } = await projectFor(await accessOf(req.userId!), req.params.id as string, "team.view");
+    const access = await accessOf(req.userId!);
+    const { project, team } = await projectFor(access, req.params.id as string, "team.view");
     const context = await prismaClient.project.findUniqueOrThrow({ where: { id: project.id }, select: alertContext.project.select });
+    const own = savedPolicy(context);
+    const teams = savedPolicy(context.team) ?? DEFAULT_POLICY;
     return {
       project: project.name,
-      // False while the project still uses the default: its team, at once.
-      custom: context.escalation.length > 0,
-      steps: effectiveSteps(context.escalation, defaultRecipients(context.team)).map((step) => ({
-        afterMinutes: step.afterMinutes,
-        emails: step.emails,
-      })),
+      team: { id: team.id, name: team.name },
+      canEdit: access.can(team.id, "team.operate"),
+      custom: own !== null,
+      policy: own ?? teams,
+      levels: describeLevels(own ?? teams, context.team),
+      teamLevels: describeLevels(teams, context.team),
+      ...choicesOf(context.team!),
     };
   })
 );
 
+// No levels means the team's.
 projectsRouter.put(
   "/:id/escalation",
   handle(async (req) => {
-    const { project } = await projectFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
-    const { steps } = valid(cleanSteps(req.body?.steps));
-    await prismaClient.$transaction([
-      prismaClient.escalationStep.deleteMany({ where: { project_id: project.id } }),
-      prismaClient.escalationStep.createMany({
-        data: steps.map((step, index) => ({ project_id: project.id, position: index + 1, ...step })),
-      }),
-    ]);
+    const { project, team } = await projectFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
+    await savePolicy({ project_id: project.id }, readPolicy(req.body, await readTeam(team.id)));
+    await audit(team.orgId, req.user, "alerts.changed", project.name);
   })
 );
 

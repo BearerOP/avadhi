@@ -3,11 +3,12 @@ import { prismaClient } from "store/client";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, orgAllows, type OrgAccess, type OrgRole, type TeamRole } from "../../utils/access";
 import { invalidate } from "../../utils/cache";
-import { ADDRESS, dropAddress, webOrigin } from "../../utils/escalation";
+import { webOrigin } from "../../utils/alert-messages";
 import { HttpError, handle, valid } from "../../utils/http";
 import { mailHtml, mailText, type MailContent } from "../../utils/mail-layout";
 import { sendMail } from "../../utils/notifier";
 import { audit, createOrganization, hashToken, newToken } from "../../utils/orgs";
+import { ADDRESS, dropTarget } from "../../utils/policy";
 import { cleanName } from "../../utils/validate";
 
 // Organizations, their teams and people. Which role may do what is decided in
@@ -184,7 +185,7 @@ orgsRouter.delete(
     const leaving = req.params.userId === req.userId;
     const org = (await accessOf(req.userId!)).org(req.params.org, leaving ? "org.view" : "org.manage");
     const user = await changeMember(leaving ? { ...org, role: org.role } : org, req.params.userId as string, null);
-    await dropAddress(org.id, user.email);
+    await dropTarget(org.id, { email: user.email, userId: req.params.userId as string });
     await audit(org.id, req.user, leaving ? "member.left" : "member.removed", user.name || user.email);
   })
 );

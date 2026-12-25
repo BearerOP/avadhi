@@ -126,7 +126,7 @@ export async function recordCheck(check: CheckToStore): Promise<Standing | null>
             OR (${up} AND o.has AND w."passStreak" + 1 < w."successesToClose")
           THEN LEAST(w."nextCheckAt", ${utc(new Date(Date.now() + RECHECK_MS))}::timestamp)
           ELSE w."nextCheckAt" END
-      FROM (SELECT EXISTS (SELECT 1 FROM "Incident" WHERE "website_id" = ${websiteId} AND "resolvedAt" IS NULL) AS has) o
+      FROM (SELECT EXISTS (SELECT 1 FROM "Incident" WHERE "website_id" = ${websiteId} AND "resolvedAt" IS NULL AND NOT "test") AS has) o
       WHERE w."id" = ${websiteId}
       RETURNING w."failStreak" AS fails, w."passStreak" AS passes, w."failuresToAlert" AS to_alert, w."successesToClose" AS to_close,
                 (extract(epoch from w."failingSince") * 1000)::bigint AS since, o.has AS has_open

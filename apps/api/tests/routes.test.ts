@@ -58,6 +58,14 @@ describe("a team's things", () => {
     ["PUT", `/project/${project}/escalation`, { steps: [] }, 200, 403],
     ["PATCH", `/status-page/${page}`, { title: "Shop" }, 200, 403],
     ["POST", `/incident/${incident}/ack`, undefined, 200, 403],
+    ["GET", `/incident/${incident}`, undefined, 200, 200],
+    ["POST", `/incident/${incident}/comments`, { text: "" }, 400, 403],
+    ["POST", `/incident/${incident}/unavailable`, undefined, 400, 400],
+    ["GET", `/team/${general}/alerts`, undefined, 200, 200],
+    ["PUT", `/team/${general}/alerts`, { steps: [] }, 200, 403],
+    ["POST", `/team/${general}/channels`, { kind: "SLACK", name: "" }, 400, 403],
+    ["DELETE", `/team/${general}/channels/none`, undefined, 404, 403],
+    ["POST", `/team/${general}/channels/none/test`, undefined, 404, 403],
     ["POST", `/website`, { name: "", url: "", projectId: project }, 400, 400],
   ];
 
@@ -189,14 +197,15 @@ describe("people and roles", () => {
     expect((await call(p.guest, "GET", `/website/${website}/summary`)).status).toBe(404);
     expect((await call(p.guest, "GET", "/org")).data).toEqual([]);
     expect(await db.teamMember.count({ where: { user_id: p.guest.id } })).toBe(0);
-    expect((await call(p.owner, "GET", `/project/${project}/escalation`)).data.steps).toEqual([{ afterMinutes: 0, emails: [p.lead.email] }]);
+    expect((await call(p.owner, "GET", `/project/${project}/escalation`)).data.policy.steps).toEqual([{ afterMinutes: 0, emails: [p.lead.email], users: [], roles: [], channels: [] }]);
     await call(p.owner, "PUT", `/project/${project}/escalation`, { steps: [] });
   });
 
   test("with no levels saved, the team's leads and responders are told", async () => {
-    const { steps } = (await call(p.owner, "GET", `/project/${project}/escalation`)).data;
-    expect(steps).toHaveLength(1);
-    expect([...steps[0].emails].sort()).toEqual([p.owner.email, p.lead.email, p.responder.email].sort());
+    const { levels, custom } = (await call(p.owner, "GET", `/project/${project}/escalation`)).data;
+    expect(custom).toBe(false);
+    expect(levels).toHaveLength(1);
+    expect(levels[0].who.map((who: { name: string }) => who.name).sort()).toEqual(["lead", "owner", "responder"]);
   });
 
   test("a team with projects, and the last team, cannot be deleted", async () => {
