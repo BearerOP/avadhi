@@ -1,0 +1,371 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useSWRConfig } from "swr";
+import { toast } from "sonner";
+import { ArrowLeft, Download, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { useNow, useServiceDetail } from "../../lib/use-data";
+import { send } from "../../lib/api";
+import { formatDateTime, formatDuration, formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
+import { RANGE_KEYS, type CheckRow, type Incident, type RangeKey } from "../../lib/types";
+import { StatusDot, STATE_LABEL } from "../uptime/Status";
+import UptimeBars from "../uptime/UptimeBars";
+import ResponseChart from "../uptime/ResponseChart";
+import { Segmented } from "../ui/controls";
+import { button } from "../ui/styles";
+import ServiceDialog from "./ServiceDialog";
+import ConfirmDialog from "./ConfirmDialog";
+
+const RANGE_OPTIONS = RANGE_KEYS.map((value) => ({ value, label: value }));
+const RANGE_WORDS: Record<RangeKey, string> = {
+  "24h": "last 24 hours",
+  "7d": "last 7 days",
+  "30d": "last 30 days",
+  "90d": "last 90 days",
+};
+
+export default function ServiceView({ id }: { id: string }) {
+  const [range, setRange] = useState<RangeKey>("24h");
+  const { data, error, isValidating, mutate } = useServiceDetail(id, range);
+  const { mutate: mutateAll } = useSWRConfig();
+  const router = useRouter();
+  const now = useNow();
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [allChecks, setAllChecks] = useState(false);
+
+  // Everything that lists services is refreshed after a change to one.
+  const refreshLists = () =>
+    mutateAll((key) => Array.isArray(key) && typeof key[0] === "string" && key[0].startsWith("/website"));
+
+  if (!data) {
+    if (error) {
+      const missing = error.status === 404;
+      return (
+        <Shell>
+          <div className="py-24 text-center">
+            <p className="text-base font-medium">{missing ? "This service does not exist" : "The service could not be loaded"}</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {missing ? "It may have been deleted, or it belongs to another account." : error.message}
+            </p>
+            {!missing && (
+              <button type="button" className={`${button.secondary} mt-5`} onClick={() => mutate()}>
+                Try again
+              </button>
+            )}
+          </div>
+        </Shell>
+      );
+    }
+    return (
+      <Shell>
+        <ViewSkeleton />
+      </Shell>
+    );
+  }
+
+  const { service, stats, incidents, checks, series } = data;
+  // While another range loads, the previous one is still on screen.
+  const stale = data.range !== range;
+  const ongoing = incidents.find((incident) => incident.resolvedAt === null);
+  const shownChecks = allChecks ? checks : checks.slice(0, 12);
+
+  return (
+    <Shell>
+      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
+            <StatusDot state={service.status} pulse />
+            <span className="truncate" title={service.name}>
+              {service.name}
+            </span>
+          </h1>
+          <a
+            href={service.url}
+            target="_blank"
+            rel="noreferrer"
+            title={service.url}
+            className="mt-1 inline-flex max-w-full items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <span className="truncate">{hostOf(service.url)}</span>
+            <ExternalLink className="size-3.5 shrink-0" />
+          </a>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <IconButton
+            label="Refresh"
+            onClick={async () => {
+              await mutate();
+              toast.success("Up to date");
+            }}
+          >
+            <RefreshCw className={isValidating ? "animate-spin" : ""} />
+          </IconButton>
+          <IconButton label="Download the recent checks as CSV" onClick={() => downloadCsv(service.name, checks)} disabled={!checks.length}>
+            <Download />
+          </IconButton>
+          <IconButton label="Edit" onClick={() => setEditing(true)}>
+            <Pencil />
+          </IconButton>
+          <IconButton label="Delete" onClick={() => setDeleting(true)}>
+            <Trash2 />
+          </IconButton>
+        </div>
+      </div>
+
+      <p
+        className={`mt-5 rounded-xl border px-4 py-3 text-sm ${
+          service.status === "down"
+            ? "border-red-500/30 bg-red-500/[0.06] text-foreground"
+            : "border-border bg-surface text-muted-foreground"
+        }`}
+      >
+        <span className="font-medium text-foreground">{STATE_LABEL[service.status]}</span>
+        {service.status === "down" && (
+          <>
+            {ongoing && now ? ` for ${formatDuration(now - new Date(ongoing.startedAt).getTime())}` : ""}
+            {` · ${service.lastError || `HTTP ${service.lastStatusCode}`}`}
+          </>
+        )}
+        {service.status === "up" && ` · answered ${service.lastStatusCode} in ${formatMs(service.lastResponseMs)}`}
+        {service.status === "pending"
+          ? ". The first check runs within five minutes of adding a service."
+          : now
+            ? ` · checked ${timeAgo(service.lastCheckedAt, now)}`
+            : ""}
+      </p>
+
+      <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
+        <Figure label="Uptime, 24 hours" value={formatPercent(service.uptime.d1)} />
+        <Figure label="7 days" value={formatPercent(service.uptime.d7)} />
+        <Figure label="30 days" value={formatPercent(service.uptime.d30)} />
+        <Figure label="90 days" value={formatPercent(service.uptime.d90)} />
+        <Figure label="Response, 24 hours" value={formatMs(service.avgResponseMs)} />
+        <Figure label="Incidents, 30 days" value={String(service.incidents30d)} />
+      </dl>
+
+      <Section title="History">
+        <UptimeBars days={service.days} caption={service.uptime.d90 === null ? "" : `${formatPercent(service.uptime.d90)} uptime`} />
+      </Section>
+
+      <Section
+        title="Response time"
+        aside={<Segmented label="Time range" value={range} options={RANGE_OPTIONS} onChange={setRange} />}
+      >
+        <ResponseChart series={series} range={data.range} stale={stale} />
+        <dl
+          className={`mt-4 flex flex-wrap gap-x-8 gap-y-3 border-t border-border pt-4 transition-opacity duration-200 ${stale ? "opacity-50" : ""}`}
+        >
+          <Figure small label="Average" value={formatMs(stats.avgMs)} />
+          <Figure small label="95th percentile" value={formatMs(stats.p95Ms)} />
+          <Figure small label="Fastest" value={formatMs(stats.minMs)} />
+          <Figure small label="Slowest" value={formatMs(stats.maxMs)} />
+          <Figure small label="Checks" value={stats.checks.toLocaleString("en")} />
+          <Figure small label="Failed" value={stats.failed.toLocaleString("en")} />
+        </dl>
+      </Section>
+
+      <Section title="Incidents" note={`In the ${RANGE_WORDS[data.range]}`}>
+        {incidents.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No downtime in the {RANGE_WORDS[data.range]}.</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {incidents.map((incident) => (
+              <IncidentRow key={incident.startedAt} incident={incident} now={now} />
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      <Section title="Recent checks" note={checks.length ? `Latest ${checks.length}` : undefined}>
+        {checks.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No checks recorded yet.</p>
+        ) : (
+          <>
+            <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+              <table className="w-full min-w-[34rem] text-left text-sm">
+                <thead className="text-xs text-muted-foreground">
+                  <tr className="[&>th]:pb-2 [&>th]:font-normal">
+                    <th>Time</th>
+                    <th>Result</th>
+                    <th className="text-right">Response</th>
+                    <th className="pl-6">Region</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {shownChecks.map((check) => (
+                    <tr key={check.id} className="[&>td]:py-2">
+                      <td className="whitespace-nowrap text-muted-foreground">{formatDateTime(check.at)}</td>
+                      <td className="whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <StatusDot state={check.status === "UP" ? "up" : check.status === "DOWN" ? "down" : "pending"} />
+                          <span className="font-mono">{check.statusCode || "–"}</span>
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap text-right font-mono">{check.status === "UP" ? formatMs(check.ms) : "–"}</td>
+                      <td className="whitespace-nowrap pl-6 font-mono text-xs text-muted-foreground">{check.region}</td>
+                      <td className="max-w-56 truncate text-muted-foreground" title={check.error ?? check.statusText}>
+                        {check.error ?? check.statusText}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {checks.length > 12 && (
+              <button type="button" className={`${button.ghost} -ml-3 mt-2 h-8 px-3 text-[13px]`} onClick={() => setAllChecks((value) => !value)}>
+                {allChecks ? "Show fewer" : `Show all ${checks.length}`}
+              </button>
+            )}
+          </>
+        )}
+      </Section>
+
+      <ServiceDialog
+        open={editing}
+        onClose={() => setEditing(false)}
+        onSaved={refreshLists}
+        service={{ id: service.id, name: service.name, url: service.url }}
+      />
+      <ConfirmDialog
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        title={`Delete ${service.name}?`}
+        body="Its checks and history are removed, and it disappears from any status page that lists it. This cannot be undone."
+        action="Delete service"
+        onConfirm={async () => {
+          await send("DELETE", `/website/${service.id}`);
+          toast.success("Service deleted");
+          router.replace("/dashboard");
+          refreshLists();
+        }}
+      />
+    </Shell>
+  );
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-6 sm:px-6 sm:pt-8">
+      <Link
+        href="/dashboard"
+        className="-ml-1 mb-5 inline-flex items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50"
+      >
+        <ArrowLeft className="size-4" />
+        Services
+      </Link>
+      {children}
+    </main>
+  );
+}
+
+function Section({ title, note, aside, children }: { title: string; note?: string; aside?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section className="mt-10">
+      <div className="mb-4 flex min-h-8 items-center justify-between gap-4">
+        <h2 className="text-base font-semibold">
+          {title}
+          {note && <span className="ml-2 text-sm font-normal text-muted-foreground">{note}</span>}
+        </h2>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Figure({ label, value, small = false }: { label: string; value: string; small?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <dt className="truncate text-xs text-muted-foreground">{label}</dt>
+      <dd className={`mt-0.5 font-mono tabular-nums text-foreground ${small ? "text-sm" : "text-xl font-medium tracking-tight"}`}>{value}</dd>
+    </div>
+  );
+}
+
+function IconButton({ label, children, ...props }: { label: string; children: React.ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      className="grid size-9 place-items-center rounded-full text-muted-foreground outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 active:scale-95 disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4"
+      {...props}
+    >
+      {children}
+    </button>
+  );
+}
+
+function IncidentRow({ incident, now }: { incident: Incident; now: number }) {
+  const started = new Date(incident.startedAt).getTime();
+  const ended = incident.resolvedAt ? new Date(incident.resolvedAt).getTime() : null;
+  return (
+    <li className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3 first:pt-0 last:pb-0">
+      <div className="min-w-0">
+        <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <StatusDot state={ended ? "pending" : "down"} />
+          {ended ? "Resolved" : "Ongoing"}
+          <span className="font-normal text-muted-foreground">
+            {incident.reason || (incident.statusCode ? `HTTP ${incident.statusCode}` : "No response")}
+          </span>
+        </p>
+        <p className="mt-0.5 pl-4 text-xs text-muted-foreground">
+          {formatDateTime(incident.startedAt)}
+          {incident.resolvedAt ? ` to ${formatDateTime(incident.resolvedAt)}` : ""}
+        </p>
+      </div>
+      <p className="pl-4 font-mono text-sm text-foreground">
+        {ended ? formatDuration(ended - started) : now ? formatDuration(now - started) : ""}
+      </p>
+    </li>
+  );
+}
+
+function ViewSkeleton() {
+  return (
+    <div className="animate-pulse">
+      <div className="h-8 w-56 rounded bg-foreground/10" />
+      <div className="mt-2 h-4 w-40 rounded bg-foreground/[0.07]" />
+      <div className="mt-5 h-[46px] rounded-xl bg-foreground/[0.05]" />
+      <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
+        {Array.from({ length: 6 }, (_, index) => (
+          <div key={index}>
+            <div className="h-3 w-20 rounded bg-foreground/[0.07]" />
+            <div className="mt-2 h-6 w-16 rounded bg-foreground/10" />
+          </div>
+        ))}
+      </div>
+      <div className="mt-10 h-6 w-24 rounded bg-foreground/10" />
+      <div className="mt-5 h-9 rounded-[3px] bg-foreground/[0.07]" />
+      <div className="mt-12 h-6 w-32 rounded bg-foreground/10" />
+      <div className="mt-5 h-[220px] rounded-xl bg-foreground/[0.05]" />
+    </div>
+  );
+}
+
+// A cell that starts with =, +, - or @ would run as a formula in a
+// spreadsheet. Error text comes from the monitored site, so it is defused.
+const csvCell = (value: string | number) => {
+  const text = String(value);
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+
+function downloadCsv(name: string, checks: CheckRow[]) {
+  const rows = [
+    ["time_utc", "result", "status_code", "response_ms", "region", "detail"],
+    ...checks.map((check) => [check.at, check.status, check.statusCode, check.ms, check.region, check.error ?? check.statusText]),
+  ];
+  const blob = new Blob([rows.map((row) => row.map(csvCell).join(",")).join("\n")], { type: "text/csv" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "service"}-checks.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+

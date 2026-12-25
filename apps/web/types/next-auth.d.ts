@@ -1,37 +1,9 @@
-// Type definitions for NextAuth
+// Adds the user's id to the session type. The import makes this file extend
+// next-auth's own types instead of replacing them.
+import type { DefaultSession } from "next-auth";
 
 declare module "next-auth" {
   interface Session {
-    user: {
-      id: string
-      name?: string | null
-      email?: string | null
-      image?: string | null
-      provider?: string | null
-      createdAt?: Date | null
-    }
-  }
-
-  interface NextAuthOptions {
-    providers: Provider[]
-  }
-
-  interface Provider {
-    id: string
-    name: string
-    type: string
-    signinUrl: string
-    callbackUrl: string
-  }
-
-  interface User {
-    id: string
-    name?: string | null
-    email?: string | null
-    image?: string | null
-    provider?: string | null
-    providerId?: string | null
-    createdAt?: Date | null
-    updatedAt?: Date | null
+    user: { id: string } & DefaultSession["user"];
   }
 }

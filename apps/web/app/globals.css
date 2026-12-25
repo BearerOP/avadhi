@@ -1,2 +1,157 @@
 @import "tailwindcss";
-@import "@repo/tailwind-config"; 
+@import "@repo/tailwind-config";
+
+@theme inline {
+  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* The state of a service, or of one day in its history. */
+  --color-up: var(--state-up);
+  --color-minor: var(--state-minor);
+  --color-partial: var(--state-partial);
+  --color-down: var(--state-down);
+  --color-nodata: var(--state-nodata);
+
+  /* Avadhi's teal, as text and as a fill, tuned per theme. */
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-surface: var(--surface);
+}
+
+:root {
+  --brand: #0d9488;
+  --brand-strong: #0f766e;
+  --surface: #ffffff;
+  --page: #fafafa;
+
+  --state-up: #14b8a6;
+  --state-minor: #eab308;
+  --state-partial: #f97316;
+  --state-down: #ef4444;
+  --state-nodata: #e5e5e5;
+}
+
+.dark {
+  --brand: #2dd4bf;
+  --brand-strong: #5eead4;
+  --surface: #121212;
+  --page: #0a0a0a;
+
+  --state-up: #2dd4bf;
+  --state-minor: #facc15;
+  --state-partial: #fb923c;
+  --state-down: #f87171;
+  --state-nodata: #2a2a2a;
+}
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  body {
+    background: var(--page);
+    font-feature-settings: "ss01", "cv11";
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--brand) 28%, transparent);
+  }
+
+  button:not(:disabled),
+  [role="menuitem"],
+  summary {
+    cursor: pointer;
+  }
+}
+
+/*
+ * Switching theme. The whole page is replaced in one step: the new theme
+ * grows as a circle out of the toggle (its centre is set on <html> by the
+ * button) over a still picture of the old one. Nothing transitions on its own
+ * underneath, which is what used to make the switch flicker.
+ */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 0;
+}
+
+::view-transition-new(root) {
+  z-index: 1;
+  animation: theme-reveal 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes theme-reveal {
+  from {
+    clip-path: circle(0 at var(--theme-x, 50%) var(--theme-y, 0px));
+  }
+  to {
+    clip-path: circle(var(--theme-r, 150vmax) at var(--theme-x, 50%) var(--theme-y, 0px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-new(root) {
+    animation: none;
+  }
+}
+
+/* While the theme class changes, colours must not animate one by one. */
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
+
+/* Dialogs built on the native element: fade and rise in, fade out. */
+dialog.av-dialog {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+  transition:
+    opacity 160ms ease-out,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
+}
+
+dialog.av-dialog[open] {
+  opacity: 1;
+  transform: none;
+}
+
+@starting-style {
+  dialog.av-dialog[open] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+dialog.av-dialog::backdrop {
+  background: rgb(0 0 0 / 0);
+  transition:
+    background 200ms ease-out,
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
+}
+
+dialog.av-dialog[open]::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+@starting-style {
+  dialog.av-dialog[open]::backdrop {
+    background: rgb(0 0 0 / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.av-dialog {
+    transform: none;
+    transition: opacity 120ms linear, overlay 120ms allow-discrete, display 120ms allow-discrete;
+  }
+}
