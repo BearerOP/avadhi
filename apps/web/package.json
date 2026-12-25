@@ -32,6 +32,7 @@
   },
   "devDependencies": {
     "@next/eslint-plugin-next": "^15.3.0",
+    "@prisma/nextjs-monorepo-workaround-plugin": "6.14.0",
     "@repo/eslint-config": "*",
     "@repo/tailwind-config": "*",
     "@repo/typescript-config": "*",
