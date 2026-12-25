@@ -188,6 +188,10 @@ model Project {
   updatedAt  DateTime         @updatedAt
   websites   Website[]
   escalation EscalationStep[]
+  /**
+   * While set, none of its monitors is checked.
+   */
+  pausedAt   DateTime?
   team       Team?            @relation(fields: [team_id], references: [id], onDelete: Cascade)
   team_id    String?
   /**
@@ -238,15 +242,64 @@ model Incident {
   @@index([resolvedAt, acknowledgedAt])
 }
 
-// One monitored address (a "service" in the product).
+// One monitored address (a "monitor" in the product). What it watches is in
+// `url`: https://…, tcp://host:port or dns://name.
 model Website {
-  id          String              @id @default(uuid())
+  id          String      @id @default(uuid())
   name        String
   url         String
+  type        MonitorType @default(HTTP)
+  /**
+   * What the page must (KEYWORD) or must not (KEYWORD_ABSENT) contain.
+   */
+  keyword     String?
+  /**
+   * For STATUS: the codes that count as up.
+   */
+  statuses    Int[]
+  /**
+   * For DNS: the record's type, and a value it must have when one is given.
+   */
+  dnsType     String?
+  dnsExpected String?
+  method      String      @default("GET")
+  body        String?
+  authUser    String?
+  /**
+   * Encrypted, see packages/checker/secrets.ts. Never sent to a browser.
+   */
+  authSecret  String?
+  /**
+   * Header names in the open, so a form can list them; the values encrypted.
+   */
+  headerNames String[]
+  headers     String?
+
+  timeoutSeconds   Int     @default(20)
+  followRedirects  Boolean @default(true)
+  intervalSeconds  Int     @default(300)
+  /**
+   * Failed checks in a row before an incident opens, and good ones before it
+   * closes.
+   */
+  failuresToAlert  Int     @default(2)
+  successesToClose Int     @default(1)
+
+  nextCheckAt   DateTime  @default(now())
+  pausedAt      DateTime?
+  failStreak    Int       @default(0)
+  passStreak    Int       @default(0)
+  /**
+   * The first failed check of the current run of them.
+   */
+  failingSince  DateTime?
+  certExpiresAt DateTime?
+
   createdAt   DateTime            @default(now())
   updatedAt   DateTime            @updatedAt
   ticks       WebsiteTick[]
   incidents   Incident[]
+  hours       HourlyStat[]
   statusPages StatusPageService[]
   /**
    * Who added it. Its project, and through it a team, owns it.
@@ -259,6 +312,46 @@ model Website {
   // The same address may be watched more than once, in different ways.
   @@index([user_id])
   @@index([project_id])
+  @@index([nextCheckAt])
+}
+
+enum MonitorType {
+  HTTP
+  KEYWORD
+  KEYWORD_ABSENT
+  STATUS
+  TCP
+  DNS
+}
+
+// One monitor's checks of one hour, added up. Kept for 90 days; the checks
+// themselves (WebsiteTick) only for 8. Sums are over the checks that passed.
+model HourlyStat {
+  website_id   String
+  hour         DateTime
+  up           Int      @default(0)
+  down         Int      @default(0)
+  sum_ms       BigInt   @default(0)
+  min_ms       Int?
+  max_ms       Int?
+  /**
+   * How many checks fell in each response-time bucket, for percentiles. The
+   * bounds are HISTOGRAM_BOUNDS in stats.ts.
+   */
+  histogram    Int[]
+  /**
+   * Checks with known phases, and their sums.
+   */
+  phased       Int      @default(0)
+  sum_dns      BigInt   @default(0)
+  sum_connect  BigInt   @default(0)
+  sum_tls      BigInt   @default(0)
+  sum_wait     BigInt   @default(0)
+  sum_transfer BigInt   @default(0)
+  Website      Website  @relation(fields: [website_id], references: [id], onDelete: Cascade)
+
+  @@id([website_id, hour])
+  @@index([hour])
 }
 
 // A public page (and embeddable widget) that shows the state of the services
@@ -320,7 +413,15 @@ model WebsiteTick {
   response_time_ms Int
   status           WebsiteTickStatus @default(UNKNOWN)
   Region           Region            @relation(fields: [region_id], references: [id])
-  // TODO: Add more fields here
+  /**
+   * Where the time went. Null for checks from before it was measured, and for
+   * the phases a check did not reach.
+   */
+  dns_ms           Int?
+  connect_ms       Int?
+  tls_ms           Int?
+  wait_ms          Int?
+  transfer_ms      Int?
 
   status_code   Int
   status_text   String
