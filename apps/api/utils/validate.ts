@@ -1,45 +1,12 @@
+import { isPrivateHost, privateAllowed } from "checker/guard";
+import { HttpError } from "./http";
+
 // Checks on what users type in: the address of a service to monitor, its name,
 // and the address of a public status page.
 
-const PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home.arpa"];
-
-export function isPrivateHost(host: string): boolean {
-  if (host === "localhost" || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
-
-  // IPv6 literal: URL keeps the brackets.
-  if (host.startsWith("[")) {
-    const address = host.slice(1, -1).toLowerCase();
-    return (
-      address === "::1" ||
-      address === "::" ||
-      address.startsWith("fc") ||
-      address.startsWith("fd") ||
-      address.startsWith("fe80") ||
-      address.startsWith("::ffff:")
-    );
-  }
-
-  const octets = host.split(".");
-  if (octets.length === 4 && octets.every((part) => /^\d{1,3}$/.test(part))) {
-    const [a, b] = octets.map(Number) as [number, number, number, number];
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127)
-    );
-  }
-
-  return false;
-}
-
 /**
  * The address as it is stored: http or https, no fragment, and no trailing
- * slash on a bare domain. In production, addresses on private networks are
- * refused, because the worker would fetch them from inside our own network.
+ * slash on a bare domain. Addresses on private networks are refused, because the worker would fetch them from inside our own network.
  */
 export function normalizeUrl(input: unknown): { url: string } | { error: string } {
   if (typeof input !== "string" || !input.trim()) return { error: "Enter the address to monitor" };
@@ -62,7 +29,7 @@ export function normalizeUrl(input: unknown): { url: string } | { error: string 
   }
 
   const host = parsed.hostname.toLowerCase();
-  if (process.env.NODE_ENV === "production" && (isPrivateHost(host) || !host.includes("."))) {
+  if (!privateAllowed() && isPrivateHost(host)) {
     return { error: "That address cannot be reached from the internet" };
   }
 
@@ -95,4 +62,10 @@ export function cleanSlug(input: unknown): { slug: string } | { error: string } 
   }
   if (RESERVED_SLUGS.has(slug)) return { error: "That address is reserved, choose another" };
   return { slug };
+}
+
+export function readPaused(body: unknown): boolean {
+  const paused = (body as { paused?: unknown } | undefined)?.paused;
+  if (typeof paused !== "boolean") throw new HttpError(400, "Send paused as true or false");
+  return paused;
 }

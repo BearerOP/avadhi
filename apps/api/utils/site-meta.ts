@@ -6,8 +6,7 @@
 // or local hosts (by name and by what the name resolves to), a few redirects
 // at most, a short timeout, and only the first part of an HTML page is read.
 
-import { lookup } from "node:dns/promises";
-import { isPrivateHost } from "./validate";
+import { publicAddresses } from "checker/guard";
 
 export interface SiteMeta {
   title: string | null;
@@ -26,21 +25,11 @@ const MAX_ENTRIES = 500;
 const cache = new Map<string, { meta: SiteMeta; expiresAt: number }>();
 const pending = new Map<string, Promise<SiteMeta>>();
 
-const guarded = process.env.NODE_ENV === "production";
-
 async function assertPublic(url: URL) {
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("protocol");
   if (url.username || url.password) throw new Error("credentials");
-  if (!guarded) return;
-
-  const host = url.hostname.toLowerCase();
-  if (isPrivateHost(host) || !host.includes(".")) throw new Error("private host");
-
   // A public name can still point at a private address.
-  const addresses = await lookup(host, { all: true });
-  for (const { address, family } of addresses) {
-    if (isPrivateHost(family === 6 ? `[${address}]` : address)) throw new Error("private address");
-  }
+  await publicAddresses(url.hostname);
 }
 
 /** The start of an HTML page, or null when the address does not serve one. */

@@ -7,8 +7,8 @@ import { generateDowntimeAlertHTML } from "./email-templates";
 
 // Incidents and who is told about them.
 //
-// An incident opens with a service's first failed check and closes with its
-// next good one. While it is open and nobody has acknowledged it, it climbs
+// An incident opens when enough checks in a row have failed and closes when
+// enough have passed; how many is each monitor's own setting. While it is open and nobody has acknowledged it, it climbs
 // its project's escalation levels: each level names some addresses and how
 // many minutes after the start they are told. Acknowledging stops the climb;
 // recovery is told to everyone who was alerted.
@@ -151,8 +151,11 @@ async function escalate(incident: OpenIncident, now: Date) {
   console.log(`Incident ${incident.id}: level ${level} told ${recipients.length} address(es)`);
 }
 
-/** A failed check. Opens an incident unless one is open, and tells level 1. */
-export async function reportDown(websiteId: string, cause: string, statusCode: number | null) {
+/** It is down. Opens an incident unless one is open, and tells level 1. */
+export async function reportDown(websiteId: string, cause: string, statusCode: number | null, since: Date | null = null) {
+  // Paused while its last check was still running.
+  const watched = await prismaClient.website.count({ where: { id: websiteId, pausedAt: null, OR: [{ project_id: null }, { project: { pausedAt: null } }] } });
+  if (watched === 0) return null;
   const open = await prismaClient.incident.findFirst({ where: { website_id: websiteId, resolvedAt: null }, select: { id: true } });
   if (open) return open.id;
 
@@ -161,6 +164,8 @@ export async function reportDown(websiteId: string, cause: string, statusCode: n
     created = await prismaClient.incident.create({
       data: {
         website_id: websiteId,
+        // It began with the first failed check, not with the one that made sure.
+        ...(since ? { startedAt: since } : {}),
         cause: cause.slice(0, 300),
         status_code: statusCode,
         ackToken: randomBytes(24).toString("base64url"),
@@ -194,6 +199,15 @@ export async function reportUp(websiteId: string) {
 <p style="margin:0;color:#6b7280;font-size:13px">${escapeHtml(url)} · Avadhi</p></div>`;
     await Promise.all(incident.notified.map((to) => sendMail(to, subject, text, html)));
   }
+}
+
+/** Paused: what is open is closed without telling anyone, and nothing counts from before. */
+export async function closeQuietly(where: Prisma.WebsiteWhereInput) {
+  const now = new Date();
+  await prismaClient.$transaction([
+    prismaClient.incident.updateMany({ where: { resolvedAt: null, Website: where }, data: { resolvedAt: now } }),
+    prismaClient.website.updateMany({ where, data: { failStreak: 0, passStreak: 0, failingSince: null, nextCheckAt: now } }),
+  ]);
 }
 
 /** Raises every open, unacknowledged incident whose next level is due. */

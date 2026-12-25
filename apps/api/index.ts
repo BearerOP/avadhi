@@ -1,3 +1,4 @@
+import { canStoreSecrets } from "checker/secrets";
 import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -50,6 +51,8 @@ app.get("/health", (req, res) => {
     timestamp: new Date().toISOString(),
     startedAt: startedAt.toISOString(),
     uptimeSeconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
+    // Whether monitors can keep a password or header (SECRETS_KEY is set).
+    secrets: canStoreSecrets(),
     message: "API server is running" 
   });
 });

@@ -16,7 +16,8 @@ const MAX_ORGS = 500;
 export async function cached<T>(
   orgId: string,
   key: string,
-  ttlMs: number,
+  /** A figure that is about to change can be given a shorter life. */
+  ttlMs: number | ((value: T) => number),
   load: () => Promise<T>
 ): Promise<T> {
   const now = Date.now();
@@ -31,7 +32,7 @@ export async function cached<T>(
     if (byOrg.size >= MAX_ORGS) byOrg.delete(byOrg.keys().next().value as string);
     byOrg.set(orgId, new Map());
   }
-  byOrg.get(orgId)!.set(key, { value, expiresAt: now + ttlMs });
+  byOrg.get(orgId)!.set(key, { value, expiresAt: now + (typeof ttlMs === "function" ? ttlMs(value) : ttlMs) });
   return value;
 }
 

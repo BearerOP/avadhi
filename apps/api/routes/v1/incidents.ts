@@ -24,12 +24,12 @@ incidentsRouter.post("/report", async (req, res) => {
       res.status(401).json({ message: "Not allowed" });
       return;
     }
-    const { websiteId, event, cause, statusCode } = req.body ?? {};
+    const { websiteId, event, cause, statusCode, since } = req.body ?? {};
     if (typeof websiteId !== "string" || (event !== "down" && event !== "up")) {
       res.status(400).json({ message: "Needs a websiteId and an event of down or up" });
       return;
     }
-    if (event === "down") await reportDown(websiteId, typeof cause === "string" ? cause : "", Number.isInteger(statusCode) ? statusCode : null);
+    if (event === "down") await reportDown(websiteId, typeof cause === "string" ? cause : "", Number.isInteger(statusCode) ? statusCode : null, typeof since === "string" && !Number.isNaN(Date.parse(since)) ? new Date(since) : null);
     else await reportUp(websiteId);
     res.status(200).json({ message: "Recorded" });
   } catch (error) {

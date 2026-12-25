@@ -4,8 +4,8 @@ import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, projectFor } from "../../utils/access";
 import { invalidate } from "../../utils/cache";
 import { HttpError, handle, valid } from "../../utils/http";
-import { cleanName } from "../../utils/validate";
-import { alertContext, cleanSteps, defaultRecipients, effectiveSteps } from "../../utils/escalation";
+import { cleanName, readPaused } from "../../utils/validate";
+import { alertContext, cleanSteps, closeQuietly, defaultRecipients, effectiveSteps } from "../../utils/escalation";
 
 // Projects group services. They are created with their first service (POST
 // /website) and removed with their last, so only renaming, moving to another
@@ -35,6 +35,19 @@ projectsRouter.patch(
         where: { Website: { project_id: project.id }, StatusPage: { team_id: { not: data.team_id } } },
       });
     }
+    invalidate(team.orgId);
+  })
+);
+
+// Stops or restarts every monitor in the project. A monitor that was paused on
+// its own stays so.
+projectsRouter.put(
+  "/:id/paused",
+  handle(async (req) => {
+    const { project, team } = await projectFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
+    const paused = readPaused(req.body);
+    await prismaClient.project.updateMany({ where: { id: project.id, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? new Date() : null } });
+    await closeQuietly({ project_id: project.id });
     invalidate(team.orgId);
   })
 );

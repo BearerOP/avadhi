@@ -1,20 +1,26 @@
+import { randomUUID } from "node:crypto";
+import { runCheck } from "checker";
 import { Router } from "express";
-import { prismaClient } from "store/client";
-import { getServiceDetail, isRangeKey, summarizeServices } from "store/metrics";
+import { prismaClient, type Prisma } from "store/client";
+import { getServiceDetail, isRangeKey, monitorColumns, summarizeServices, type ServiceSummary } from "store/metrics";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, projectFor, websiteFor } from "../../utils/access";
 import { cached, invalidate } from "../../utils/cache";
 import { HttpError, handle, valid } from "../../utils/http";
-import { cleanName, normalizeUrl } from "../../utils/validate";
+import { readMonitor, toForm, toRow } from "../../utils/monitor";
+import { cleanName, readPaused } from "../../utils/validate";
 import { readSiteMeta } from "../../utils/site-meta";
-import { effectiveSteps, alertContext, defaultRecipients } from "../../utils/escalation";
+import { alertContext, closeQuietly, defaultRecipients, effectiveSteps } from "../../utils/escalation";
 
 const websitesRouter = Router();
 websitesRouter.use(nextAuthSessionAuth);
 
-// How long computed figures are reused. Checks arrive every five minutes.
+// How long computed figures are reused.
 const OVERVIEW_TTL_MS = 30_000;
 const DETAIL_TTL_MS = 20_000;
+// While a first check or a second look is seconds away.
+const SOON_TTL_MS = 2_000;
+const soon = (service: ServiceSummary) => service.status === "pending" || service.confirming;
 const MAX_SERVICES = 50;
 
 // Every service the person can see in one organization, with its state, uptime
@@ -28,16 +34,17 @@ websitesRouter.get(
     const teamIds = teams.map((team) => team.id);
 
     // People with the same teams share an entry; the teams are in the key.
-    const figures = await cached(org.id, `overview:${[...teamIds].sort().join()}`, OVERVIEW_TTL_MS, async () => {
+    const figures = await cached(org.id, `overview:${[...teamIds].sort().join()}`, (value) => (value.services.some(soon) ? SOON_TTL_MS : OVERVIEW_TTL_MS), async () => {
       const [projects, websites] = await Promise.all([
         prismaClient.project.findMany({
           where: { team_id: { in: teamIds } },
           orderBy: { createdAt: "asc" },
-          select: { id: true, name: true, createdAt: true, team_id: true },
+          select: { id: true, name: true, createdAt: true, team_id: true, pausedAt: true },
         }),
         prismaClient.website.findMany({
           where: { project: { team_id: { in: teamIds } } },
           orderBy: { createdAt: "asc" },
+          select: monitorColumns,
         }),
       ]);
       return {
@@ -46,6 +53,7 @@ websitesRouter.get(
           id: project.id,
           name: project.name,
           teamId: project.team_id,
+          paused: project.pausedAt !== null,
           createdAt: project.createdAt.toISOString(),
         })),
         services: await summarizeServices(websites),
@@ -60,13 +68,42 @@ websitesRouter.get(
   })
 );
 
+/** What is given back of a monitor that was saved. Its secrets are never in an answer. */
+const PLAIN = { id: true, name: true, url: true, project_id: true } as const;
+
+// "Run once now": the check as the form has it, without saving anything. It
+// goes out from here to an address of the person's choice, so not too often.
+const TESTS_A_MINUTE = 10;
+const tests = new Map<string, number[]>();
+const mayTest = (userId: string) => {
+  const now = Date.now();
+  if (tests.size > 1000) tests.clear();
+  const recent = (tests.get(userId) ?? []).filter((at) => at > now - 60_000);
+  if (recent.length >= TESTS_A_MINUTE) return false;
+  tests.set(userId, [...recent, now]);
+  return true;
+};
+
+websitesRouter.post(
+  "/test",
+  handle(async (req) => {
+    const access = await accessOf(req.userId!);
+    const body = req.body ?? {};
+    const stored = typeof body.id === "string" ? (await websiteFor(access, body.id, "team.operate")).website : null;
+    if (!stored && access.teamsIn(access.org(body.org).id, "team.operate").length === 0) throw new HttpError(403, "Your role does not allow this");
+    const { spec } = readMonitor(body, stored);
+    if (!mayTest(req.userId!)) throw new HttpError(429, "That is a lot of tests. Try again in a minute.");
+    return runCheck(spec);
+  })
+);
+
 websitesRouter.post(
   "/",
   handle(async (req) => {
     const access = await accessOf(req.userId!);
     const body = req.body ?? {};
     const { name } = valid(cleanName(body.name), "name");
-    const { url } = valid(normalizeUrl(body.url), "url");
+    const { spec, schedule } = readMonitor(body, null);
 
     // A service always lives in a project: an existing one, a new one by the
     // given name, or failing both a new one named after it.
@@ -91,8 +128,11 @@ websitesRouter.post(
     const count = await prismaClient.website.count({ where: { project: { team: { org_id: orgId } } } });
     if (count >= MAX_SERVICES) throw new HttpError(400, `An organization can have up to ${MAX_SERVICES} monitors`);
 
+    // Its secrets are sealed for this id, so it is chosen here.
+    const id = randomUUID();
     const website = await prismaClient.website.create({
-      data: { name, url, user: { connect: { id: req.userId! } }, project },
+      data: { id, name, ...toRow(id, spec, schedule), user: { connect: { id: req.userId! } }, project },
+      select: PLAIN,
     });
     invalidate(orgId);
     return website;
@@ -110,9 +150,16 @@ websitesRouter.patch(
     const body = req.body ?? {};
     const { website, team } = await websiteFor(access, req.params.id as string, "team.operate");
 
-    const data: { name?: string; url?: string; project_id?: string } = {};
+    const data: Prisma.WebsiteUncheckedUpdateInput = {};
     if (body.name !== undefined) data.name = valid(cleanName(body.name), "name").name;
-    if (body.url !== undefined) data.url = valid(normalizeUrl(body.url), "url").url;
+    // The settings are sent whole or not at all.
+    if (body.url !== undefined) {
+      const { spec, schedule } = readMonitor(body, website);
+      Object.assign(data, toRow(website.id, spec, schedule));
+      // What was counted was counted with the old settings.
+      Object.assign(data, { failStreak: 0, passStreak: 0, failingSince: null, nextCheckAt: new Date() });
+      if (spec.url !== website.url) data.certExpiresAt = null;
+    }
     if (body.projectId !== undefined) {
       const target = await projectFor(access, String(body.projectId), "team.operate");
       if (target.team.orgId !== team.orgId) throw new HttpError(400, "That project is in another organization", "project");
@@ -126,7 +173,7 @@ websitesRouter.patch(
     }
     if (Object.keys(data).length === 0) throw new HttpError(400, "Nothing to change was sent");
 
-    const updated = await prismaClient.website.update({ where: { id: website.id }, data });
+    const updated = await prismaClient.website.update({ where: { id: website.id }, data, select: PLAIN });
     if (updated.project_id !== website.project_id) await removeIfEmpty(website.project_id);
     invalidate(team.orgId);
     return updated;
@@ -139,6 +186,25 @@ websitesRouter.delete(
     const { website, team } = await websiteFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
     await prismaClient.website.delete({ where: { id: website.id } });
     await removeIfEmpty(website.project_id);
+    invalidate(team.orgId);
+  })
+);
+
+websitesRouter.get(
+  "/:id/settings",
+  handle(async (req) => {
+    const { website, team } = await websiteFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
+    return { ...toForm(website), teamId: team.id };
+  })
+);
+
+websitesRouter.put(
+  "/:id/paused",
+  handle(async (req) => {
+    const { website, team } = await websiteFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
+    const paused = readPaused(req.body);
+    await prismaClient.website.updateMany({ where: { id: website.id, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? new Date() : null } });
+    await closeQuietly({ id: website.id });
     invalidate(team.orgId);
   })
 );
@@ -161,7 +227,9 @@ websitesRouter.get(
     const access = await accessOf(req.userId!);
     const { website, team } = await websiteFor(access, req.params.id as string, "team.view");
     const range = isRangeKey(req.query.range) ? req.query.range : "24h";
-    const detail = await cached(team.orgId, `detail:${website.id}:${range}`, DETAIL_TTL_MS, () => getServiceDetail(website, range));
+    const detail = await cached(team.orgId, `detail:${website.id}:${range}`, (value) => (soon(value.service) ? SOON_TTL_MS : DETAIL_TTL_MS), async () =>
+      getServiceDetail(await prismaClient.website.findUniqueOrThrow({ where: { id: website.id }, select: monitorColumns }), range)
+    );
     return { ...detail, team: { id: team.id, name: team.name }, canOperate: access.can(team.id, "team.operate") };
   })
 );
@@ -172,6 +240,7 @@ websitesRouter.get(
   "/:id/meta",
   handle(async (req) => {
     const { website } = await websiteFor(await accessOf(req.userId!), req.params.id as string, "team.view");
+    if (!/^https?:/.test(website.url)) return { title: null, description: null, image: null, fetchedAt: new Date().toISOString() };
     return readSiteMeta(website.url);
   })
 );

@@ -10,6 +10,7 @@ process.env.DATABASE_URL = url;
 process.env.NODE_ENV = "test";
 process.env.NOTIFY_SECRET = "test-secret";
 process.env.SECRETS_KEY = "test-key-test-key-test-key-test-key";
+process.env.ALLOW_PRIVATE_TARGETS = "1";
 process.env.WEB_URL = "https://web.test";
 
 export interface SentMail {
