@@ -4,6 +4,7 @@ import { getServiceDetail, isRangeKey, summarizeServices } from "store/metrics";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { cached, invalidate } from "../../utils/cache";
 import { cleanName, normalizeUrl } from "../../utils/validate";
+import { readSiteMeta } from "../../utils/site-meta";
 
 const websitesRouter = Router();
 
@@ -230,6 +231,27 @@ websitesRouter.get("/:websiteId/summary", nextAuthSessionAuth, async (req, res) 
     res.status(200).json({ message: "Website summary fetched successfully", data });
   } catch (error) {
     console.error("Get website summary error:", error);
+    res.status(500).json({ message: "Internal server error" });
+  }
+});
+
+// What the monitored site says about itself: its title, description and
+// share image, for the service page's preview.
+websitesRouter.get("/:websiteId/meta", nextAuthSessionAuth, async (req, res) => {
+  try {
+    const website = await prismaClient.website.findUnique({
+      where: { id: req.params.websiteId as string, user_id: req.userId as string },
+      select: { url: true },
+    });
+
+    if (!website) {
+      res.status(404).json({ message: "Website not found" });
+      return;
+    }
+
+    res.status(200).json({ data: await readSiteMeta(website.url) });
+  } catch (error) {
+    console.error("Get website meta error:", error);
     res.status(500).json({ message: "Internal server error" });
   }
 });
