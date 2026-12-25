@@ -467,10 +467,17 @@ export async function getPublicStatusPage(
 ): Promise<PublicStatusPage | null> {
   const page = await prismaClient.statusPage.findUnique({
     where: { slug },
-    include: {
+    // Only what is shown: this also runs on the web app, which can be deployed
+    // a few minutes before the migration that adds a column.
+    select: {
+      slug: true,
+      title: true,
+      description: true,
       services: {
         orderBy: [{ position: "asc" }, { createdAt: "asc" }],
-        include: {
+        select: {
+          website_id: true,
+          label: true,
           Website: {
             select: { id: true, name: true, url: true, createdAt: true, project_id: true, project: { select: { name: true } } },
           },

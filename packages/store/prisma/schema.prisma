@@ -17,21 +17,130 @@ datasource db {
 }
 
 model User {
-  id            String    @id @default(uuid())
+  id            String       @id @default(uuid())
   name          String?
-  email         String    @unique
+  email         String       @unique
   emailVerified DateTime? // Required by NextAuth
   image         String?
-  password      String?   
-  provider      String?   // 'google', 'github', 'credentials'
-  providerId    String?   // OAuth provider user ID
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  password      String?
+  provider      String? // 'google', 'github', 'credentials'
+  providerId    String? // OAuth provider user ID
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
   websites      Website[]
   projects      Project[]
   statusPages   StatusPage[]
   accounts      Account[]
   sessions      Session[]
+  orgs          OrgMember[]
+  teams         TeamMember[]
+  invitations   Invitation[]
+}
+
+// Who works together. Everything monitored belongs to a team, and every team
+// to an organization; people are given a role in each. The rules for what a
+// role may do are in apps/api/utils/access.ts and nowhere else.
+model Organization {
+  id          String       @id @default(uuid())
+  name        String
+  /**
+   * In the address of the organization's pages: /o/<slug>.
+   */
+  slug        String       @unique
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  members     OrgMember[]
+  teams       Team[]
+  invitations Invitation[]
+  audit       AuditEntry[]
+}
+
+model OrgMember {
+  org_id       String
+  user_id      String
+  role         OrgRole      @default(MEMBER)
+  createdAt    DateTime     @default(now())
+  organization Organization @relation(fields: [org_id], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@id([org_id, user_id])
+  @@index([user_id])
+}
+
+model Team {
+  id           String       @id @default(uuid())
+  org_id       String
+  name         String
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  organization Organization @relation(fields: [org_id], references: [id], onDelete: Cascade)
+  members      TeamMember[]
+  projects     Project[]
+  statusPages  StatusPage[]
+  invitations  Invitation[]
+
+  @@unique([org_id, name])
+}
+
+model TeamMember {
+  team_id   String
+  user_id   String
+  role      TeamRole @default(RESPONDER)
+  createdAt DateTime @default(now())
+  team      Team     @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@id([team_id, user_id])
+  @@index([user_id])
+}
+
+// A place offered to an email address. Only a hash of the link's token is
+// kept, so reading this table does not let anyone in. Accepting or revoking
+// removes the row; the audit log keeps what happened.
+model Invitation {
+  id           String       @id @default(uuid())
+  org_id       String
+  email        String
+  orgRole      OrgRole      @default(MEMBER)
+  team_id      String?
+  teamRole     TeamRole     @default(RESPONDER)
+  tokenHash    String       @unique
+  invited_by   String?
+  createdAt    DateTime     @default(now())
+  sentAt       DateTime     @default(now())
+  expiresAt    DateTime
+  organization Organization @relation(fields: [org_id], references: [id], onDelete: Cascade)
+  team         Team?        @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  inviter      User?        @relation(fields: [invited_by], references: [id], onDelete: SetNull)
+
+  @@unique([org_id, email])
+}
+
+// What was changed in an organization, by whom. The actor's name is copied, so
+// an entry still reads after they are gone.
+model AuditEntry {
+  id           String       @id @default(uuid())
+  org_id       String
+  actor_id     String?
+  actor        String
+  action       String
+  target       String       @default("")
+  createdAt    DateTime     @default(now())
+  organization Organization @relation(fields: [org_id], references: [id], onDelete: Cascade)
+
+  @@index([org_id, createdAt])
+}
+
+enum OrgRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum TeamRole {
+  LEAD
+  RESPONDER
+  VIEWER
 }
 
 model Account {
@@ -73,16 +182,22 @@ model VerificationToken {
 // API and whatever else it runs on. Every service is in exactly one project;
 // a project is never left empty.
 model Project {
-  id        String   @id @default(uuid())
-  name      String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  websites  Website[]
+  id         String           @id @default(uuid())
+  name       String
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  websites   Website[]
   escalation EscalationStep[]
-  user      User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  user_id   String
+  team       Team?            @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  team_id    String?
+  /**
+   * Who created it. The team owns it, so it outlives that person's account.
+   */
+  user       User?            @relation(fields: [user_id], references: [id], onDelete: SetNull)
+  user_id    String?
 
   @@index([user_id])
+  @@index([team_id])
 }
 
 // One level of a project's escalation: who is told, and how long after an
@@ -113,7 +228,9 @@ model Incident {
   status_code    Int?
   level          Int       @default(0)
   ackToken       String    @unique
-  /** Everyone alerted so far, told again when it is over. */
+  /**
+   * Everyone alerted so far, told again when it is over.
+   */
   notified       String[]
   Website        Website   @relation(fields: [website_id], references: [id], onDelete: Cascade)
 
@@ -123,38 +240,47 @@ model Incident {
 
 // One monitored address (a "service" in the product).
 model Website {
-  id        String   @id @default(uuid())
-  name      String
-  url       String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  ticks WebsiteTick[]
-  incidents Incident[]
+  id          String              @id @default(uuid())
+  name        String
+  url         String
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  ticks       WebsiteTick[]
+  incidents   Incident[]
   statusPages StatusPageService[]
-  user User? @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  user_id String?
-  project Project? @relation(fields: [project_id], references: [id], onDelete: Cascade)
-  project_id String?
+  /**
+   * Who added it. Its project, and through it a team, owns it.
+   */
+  user        User?               @relation(fields: [user_id], references: [id], onDelete: SetNull)
+  user_id     String?
+  project     Project?            @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  project_id  String?
 
-  // An address is monitored once per owner; two owners may watch the same one.
-  @@unique([user_id, url])
+  // The same address may be watched more than once, in different ways.
+  @@index([user_id])
   @@index([project_id])
 }
 
 // A public page (and embeddable widget) that shows the state of the services
 // its owner picked. Only what is listed in StatusPageService is ever public.
 model StatusPage {
-  id          String   @id @default(uuid())
-  slug        String   @unique
+  id          String              @id @default(uuid())
+  slug        String              @unique
   title       String
   description String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
   services    StatusPageService[]
-  user        User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  user_id     String
+  team        Team?               @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  team_id     String?
+  /**
+   * Who created it; the team owns it.
+   */
+  user        User?               @relation(fields: [user_id], references: [id], onDelete: SetNull)
+  user_id     String?
 
   @@index([user_id])
+  @@index([team_id])
 }
 
 // One service shown on a status page, in the owner's order. The label is the
@@ -162,9 +288,9 @@ model StatusPage {
 model StatusPageService {
   status_page_id String
   website_id     String
-  position       Int      @default(0)
+  position       Int        @default(0)
   label          String?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime   @default(now())
   StatusPage     StatusPage @relation(fields: [status_page_id], references: [id], onDelete: Cascade)
   Website        Website    @relation(fields: [website_id], references: [id], onDelete: Cascade)
 
@@ -173,11 +299,11 @@ model StatusPageService {
 }
 
 model Region {
-  id        String   @id @default(uuid())
-  name      String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  WebsiteTick WebsiteTick[] 
+  id          String        @id @default(uuid())
+  name        String
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  WebsiteTick WebsiteTick[]
 }
 
 // model WebsiteRegion {
@@ -190,20 +316,20 @@ model Region {
 // }
 
 model WebsiteTick {
-  id        String   @id @default(uuid())
-  response_time_ms  Int
-  status WebsiteTickStatus @default(UNKNOWN)
-  Region Region @relation(fields: [region_id], references: [id])
+  id               String            @id @default(uuid())
+  response_time_ms Int
+  status           WebsiteTickStatus @default(UNKNOWN)
+  Region           Region            @relation(fields: [region_id], references: [id])
   // TODO: Add more fields here
 
-  status_code Int
-  status_text String
-  error_message String? @default("")
-  website_id String
-  region_id  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  Website Website @relation(fields: [website_id], references: [id], onDelete: Cascade)
+  status_code   Int
+  status_text   String
+  error_message String?  @default("")
+  website_id    String
+  region_id     String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  Website       Website  @relation(fields: [website_id], references: [id], onDelete: Cascade)
 
   @@index([website_id, region_id])
   @@index([website_id, createdAt])
