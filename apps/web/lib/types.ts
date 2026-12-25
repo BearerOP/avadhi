@@ -8,6 +8,7 @@ export type {
   MonitorType,
   OverallState,
   PhaseTimes,
+  PreviousPoint,
   PublicIncident,
   PublicService,
   PublicStatusPage,

@@ -87,6 +87,12 @@ export interface SeriesPoint {
   phases: PhaseTimes | null;
 }
 
+export interface PreviousPoint {
+  /** The bucket of `series` it is compared with, ISO. */
+  t: string;
+  avgMs: number | null;
+}
+
 export interface PhaseTimes {
   dns: number;
   connect: number;
@@ -122,6 +128,8 @@ export interface ServiceDetail {
   service: ServiceSummary;
   range: RangeKey;
   series: SeriesPoint[];
+  /** The same length of time just before, moved onto this one. Empty when it is no longer kept. */
+  previous: PreviousPoint[];
   stats: {
     avgMs: number | null;
     p95Ms: number | null;
@@ -376,9 +384,10 @@ export async function getServiceDetail(
   const { ms, bucketSeconds } = RANGES[range];
   const since = new Date(now.getTime() - ms).toISOString();
 
-  const [summaries, figures, incidents, ticks] = await Promise.all([
+  const [summaries, figures, previous, incidents, ticks] = await Promise.all([
     summarizeServices([website], now),
     ms <= 7 * DAY_MS ? fromChecks(website.id, since, bucketSeconds) : fromHours(website.id, since, bucketSeconds),
+    before(website.id, now, ms, bucketSeconds),
     findIncidents([website.id], new Date(since)),
     prismaClient.websiteTick.findMany({
       where: { website_id: website.id },
@@ -392,6 +401,7 @@ export async function getServiceDetail(
     service: summaries[0]!,
     range,
     ...figures,
+    previous,
     incidents: incidents.slice(0, 50),
     checks: ticks.map((tick) => ({
       id: tick.id,
@@ -404,6 +414,40 @@ export async function getServiceDetail(
       error: tick.error_message || null,
     })),
   };
+}
+
+/**
+ * Average response in the period before. Checks are kept for little more than a
+ * week and hourly sums for 90 days, so a day is read from the checks, a week or
+ * a month from the sums, and 90 days have nothing to be compared with. Every
+ * range is a whole number of its buckets, so moved by its length they line up.
+ * The sums are whole hours: a week starts with the hour it falls in, as its own
+ * line does, and the hour the two periods meet in counts for both.
+ */
+async function before(id: string, now: Date, ms: number, bucketSeconds: number): Promise<PreviousPoint[]> {
+  if (2 * ms > HISTORY_DAYS * DAY_MS) return [];
+  const start = now.getTime() - 2 * ms;
+  const from = new Date(bucketSeconds * 1000 === HOUR_MS ? Math.floor(start / HOUR_MS) * HOUR_MS : start).toISOString();
+  const to = new Date(now.getTime() - ms).toISOString();
+  const rows =
+    ms <= DAY_MS
+      ? await prismaClient.$queryRaw<{ t: bigint; avg_ms: number | null }[]>`
+          SELECT (floor(extract(epoch from "createdAt") / ${bucketSeconds}::int) * ${bucketSeconds}::int)::bigint AS t,
+                 (ROUND(AVG("response_time_ms") FILTER (WHERE "status" = 'UP')))::int AS avg_ms
+          FROM "WebsiteTick"
+          WHERE "website_id" = ${id} AND "createdAt" >= ${from}::timestamp AND "createdAt" < ${to}::timestamp AND NOT "recheck"
+          GROUP BY 1
+          ORDER BY 1
+        `
+      : await prismaClient.$queryRaw<{ t: bigint; avg_ms: number | null }[]>`
+          SELECT (floor(extract(epoch from "hour") / ${bucketSeconds}::int) * ${bucketSeconds}::int)::bigint AS t,
+                 ROUND(SUM("sum_ms") / NULLIF(SUM("up"), 0))::int AS avg_ms
+          FROM "HourlyStat"
+          WHERE "website_id" = ${id} AND "hour" >= ${from}::timestamp AND "hour" < ${to}::timestamp
+          GROUP BY 1
+          ORDER BY 1
+        `;
+  return rows.map((row) => ({ t: new Date(Number(row.t) * 1000 + ms).toISOString(), avgMs: row.avg_ms }));
 }
 
 type Figures = Pick<ServiceDetail, "series" | "stats">;

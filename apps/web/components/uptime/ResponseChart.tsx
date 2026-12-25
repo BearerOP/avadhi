@@ -1,14 +1,24 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { PhaseTimes, RangeKey, SeriesPoint } from "../../lib/types";
+import { useEffect, useMemo, useState } from "react";
+import { useTheme } from "next-themes";
+import { Area, AreaChart } from "@/components/charts/area-chart";
+import { useChartHoverStore, useChartStable, type WritableChartHoverStore } from "@/components/charts/chart-context";
+import { Grid } from "@/components/charts/grid";
+import { ChartShaderReveal } from "@/components/charts/shader-reveal";
+import { ChartTooltip } from "@/components/charts/tooltip";
+import { XAxis } from "@/components/charts/x-axis";
+import { YAxis } from "@/components/charts/y-axis";
+import type { PhaseTimes, PreviousPoint, RangeKey, SeriesPoint } from "../../lib/types";
 import { formatMs } from "../../lib/format";
 import { PHASES } from "../../lib/monitor";
+import { rowsOf, type Row } from "../../lib/response-rows";
 import { Segmented } from "../ui/controls";
 
-const HEIGHT = 232;
-const PAD = { top: 12, right: 8, bottom: 38, left: 44 };
-const TIP = 208;
+export const CHART_HEIGHT = 240;
+// Room for the longest labels: "800ms" on the left, half of "10:15 PM" on the right.
+const MARGIN = { top: 14, right: 28, bottom: 40, left: 54 };
+const ROWS = 4;
 
 type PhaseKey = keyof PhaseTimes;
 
@@ -20,59 +30,53 @@ const COLOR: Record<PhaseKey, { fill: string; dot: string }> = {
   wait: { fill: "var(--phase-wait)", dot: "bg-phase-wait" },
   transfer: { fill: "var(--phase-transfer)", dot: "bg-phase-transfer" },
 };
+const NOW = "var(--chart-line-primary)";
+const BEFORE = "var(--chart-line-secondary)";
 
 const VIEWS = [
-  { value: "phases", label: "Phases" },
   { value: "total", label: "Total" },
+  { value: "phases", label: "Phases" },
 ] as const;
 type View = (typeof VIEWS)[number]["value"];
 
-function niceCeil(value: number) {
-  if (value <= 0) return 100;
-  const power = 10 ** Math.floor(Math.log10(value));
-  const unit = value / power;
-  const step = unit <= 1 ? 1 : unit <= 2 ? 2 : unit <= 2.5 ? 2.5 : unit <= 5 ? 5 : 10;
-  return step * power;
-}
+const PERIOD: Record<RangeKey, { now: string; before: string }> = {
+  "24h": { now: "Last 24 hours", before: "24 hours before" },
+  "7d": { now: "Last 7 days", before: "7 days before" },
+  "30d": { now: "Last 30 days", before: "30 days before" },
+  "90d": { now: "Last 90 days", before: "90 days before" },
+};
 
+const DAY_MS = 86_400_000;
 const clock = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
 const full = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-const sumOf = (phases: PhaseTimes) => PHASES.reduce((sum, { key }) => sum + phases[key], 0);
-
-interface Spot {
-  x: number;
-  point: SeriesPoint;
-}
-
 interface Props {
   series: SeriesPoint[];
+  /** The period before, on the same times. An API from before it was added sends none. */
+  previous?: PreviousPoint[];
   range: RangeKey;
   /** True while a different range is loading: the old chart stays, dimmed. */
   stale?: boolean;
 }
 
 /**
- * How long answers took, per bucket: stacked by the phases of the request, or
- * as one line. Buckets from before phases were recorded show as one plain
- * total. Failed checks are marked on a strip under the plot, and buckets with
- * no successful check leave a gap instead of a made-up value.
+ * How long answers took, per bucket: as a total over the period before, or
+ * stacked by the phases of the request. Buckets from before phases were
+ * recorded show there as one plain total. Failed checks are marked on a strip
+ * under the plot, and buckets with no successful check leave a gap instead of
+ * a made-up value.
+ *
+ * The look is Bklit UI's "Aurora sweep" (components/charts): light rides the
+ * edge as the chart reveals, and wakes again around the pointer.
  */
-export default function ResponseChart({ series, range, stale = false }: Props) {
-  const gradient = useId();
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  const [active, setActive] = useState<number | null>(null);
-  const [view, setView] = useState<View>("phases");
-
-  useEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry?.contentRect.width ?? 0)));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+export default function ResponseChart({ series, previous, range, stale = false }: Props) {
+  // Light adds up on dark surfaces; on light ones it paints normally.
+  const { resolvedTheme } = useTheme();
+  const [view, setView] = useState<View>("total");
+  // Only the arrow keys set it; the chart follows the pointer by itself.
+  // It is a time, not a place in the list: new data moves the places.
+  const [activeAt, setActiveAt] = useState<number | null>(null);
 
   // The phases this monitor has at all (plain http has no TLS), with their
   // average over the range, every successful check counting the same.
@@ -89,244 +93,102 @@ export default function ResponseChart({ series, range, stale = false }: Props) {
   const canSplit = phases.length > 1;
   const stacked = canSplit && view === "phases";
 
-  const model = useMemo(() => {
-    if (!width || series.length === 0) return null;
-    const times = series.map((point) => new Date(point.t).getTime());
-    const first = times[0] ?? 0;
-    const last = times[times.length - 1] ?? first;
-    const plotW = width - PAD.left - PAD.right;
-    const plotH = HEIGHT - PAD.top - PAD.bottom;
-    const heightOf = (point: SeriesPoint) => (point.avgMs === null ? 0 : stacked && point.phases ? sumOf(point.phases) : point.avgMs);
-    const top = niceCeil(Math.max(0, ...series.map(heightOf)) * 1.1);
-
-    // A single bucket stands in the middle.
-    const x = (time: number) => PAD.left + (last > first ? (time - first) / (last - first) : 0.5) * plotW;
-    const y = (ms: number) => PAD.top + plotH - (ms / top) * plotH;
-
-    // Neighbouring buckets of one kind (split, or only a total) are drawn as
-    // one stretch. Where the kind changes, the plain one reaches the other.
-    const runs: { split: boolean; spots: Spot[] }[] = [];
-    let run: { split: boolean; spots: Spot[] } | null = null;
-    // Time without checks, as while paused, is a gap too: more than a few times
-    // the usual distance between two buckets.
-    const between = times.slice(1).map((time, index) => time - times[index]!);
-    const usual = [...between].sort((a, b) => a - b)[Math.floor(between.length / 2)] ?? 0;
-    series.forEach((point, index) => {
-      if (index > 0 && between[index - 1]! > usual * 4) run = null;
-      if (point.avgMs === null) {
-        run = null;
-        return;
-      }
-      const split = stacked && point.phases !== null;
-      const spot = { x: x(times[index] ?? first), point };
-      if (!run || run.split !== split) {
-        const before: Spot | undefined = run?.spots[run.spots.length - 1];
-        if (run && !run.split) run.spots.push(spot);
-        run = { split, spots: before && !split ? [before, spot] : [spot] };
-        runs.push(run);
-      } else run.spots.push(spot);
-    });
-
-    // Few checks lie minutes apart: a label that repeats says nothing.
-    const format = range === "24h" ? clock : date;
-    const labels = (last === first ? [0.5] : plotW < 420 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1])
-      .map((share) => ({ share, text: format.format(new Date(first + (last - first) * share)) }))
-      .filter((label, index, all) => index === 0 || label.text !== all[index - 1]!.text);
-
-    const step = series.length > 1 ? plotW / (series.length - 1) : plotW;
-    return { times, first, top, plotW, plotH, x, y, runs, labels, step, heightOf };
-  }, [series, width, range, stacked]);
-
-  const pointAt = (clientX: number) => {
-    if (!model || !box.current) return null;
-    const at = clientX - box.current.getBoundingClientRect().left;
-    let nearest = 0;
-    model.times.forEach((time, index) => {
-      if (Math.abs(model.x(time) - at) < Math.abs(model.x(model.times[nearest]!) - at)) nearest = index;
-    });
-    return nearest;
-  };
-
-  const hovered = active !== null ? series[active] : undefined;
-  const hoveredX = model && active !== null ? model.x(model.times[active] ?? model.first) : 0;
-  const baseline = PAD.top + (model?.plotH ?? 0);
+  const rows = useMemo(() => rowsOf(series, previous ?? []), [series, previous]);
+  const compared = !stacked && rows.some((row) => row.previous !== null);
   const anyFailed = series.some((point) => point.down > 0);
-  const anyPlain = stacked && series.some((point) => point.avgMs !== null && !point.phases);
+  const anyPlain = stacked && rows.some((row) => row.plain !== null);
+
+  // Few checks lie minutes apart, and few days repeat their date.
+  const span = rows.length > 0 ? rows[rows.length - 1]!.date.getTime() - rows[0]!.date.getTime() : 0;
+  const days = Math.ceil(span / DAY_MS);
+  const labels = useMemo(() => rows.map((row) => (days <= 1 ? clock : date).format(row.date)), [rows, days]);
+
+  const active = useMemo(() => nearest(rows, activeAt), [rows, activeAt]);
+  const hovered = active !== null ? rows[active] : undefined;
 
   return (
     <div>
       <div
-        ref={box}
-        className={`relative touch-pan-y select-none rounded-lg outline-none transition-opacity duration-200 focus-visible:ring-2 focus-visible:ring-brand/40 ${stale ? "opacity-50" : ""}`}
-        style={{ height: HEIGHT }}
+        className={`relative select-none rounded-lg outline-none transition-opacity duration-200 focus-visible:ring-2 focus-visible:ring-brand/40 [&_g]:touch-pan-y! ${stale ? "opacity-50" : ""}`}
+        style={{ height: CHART_HEIGHT }}
         role="group"
         aria-label="Response time chart. Use the left and right arrow keys to read it."
-        tabIndex={series.length > 0 ? 0 : undefined}
-        onPointerMove={(event) => setActive(pointAt(event.clientX))}
-        onPointerDown={(event) => setActive(pointAt(event.clientX))}
-        onPointerLeave={() => setActive(null)}
-        onBlur={() => setActive(null)}
+        tabIndex={rows.length > 0 ? 0 : undefined}
+        onPointerMove={() => setActiveAt(null)}
+        onPointerDown={() => setActiveAt(null)}
+        onBlur={() => setActiveAt(null)}
         onKeyDown={(event) => {
-          const end = series.length - 1;
+          const end = rows.length - 1;
           const next =
             event.key === "ArrowLeft" ? Math.max(0, (active ?? end + 1) - 1)
             : event.key === "ArrowRight" ? Math.min(end, (active ?? -1) + 1)
             : event.key === "Home" ? 0
             : event.key === "End" ? end
             : null;
-          if (next === null) return;
+          if (next === null || end < 0) return;
           event.preventDefault();
-          setActive(next);
+          setActiveAt(rows[next]!.date.getTime());
         }}
       >
-        {model && (
-          <svg width={width} height={HEIGHT} aria-hidden="true">
-            <defs>
-              <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0" stopColor="var(--brand)" stopOpacity="0.16" />
-                <stop offset="1" stopColor="var(--brand)" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-
-            {/* Grid and axis labels stay quiet: the data is the subject. */}
-            {[0, 0.5, 1].map((share) => {
-              const lineY = PAD.top + model.plotH * (1 - share);
-              return (
-                <g key={share}>
-                  <line x1={PAD.left} x2={width - PAD.right} y1={lineY} y2={lineY} stroke="var(--border)" strokeWidth="1" />
-                  <text x={PAD.left - 8} y={lineY + 4} textAnchor="end" className="fill-muted-foreground font-mono text-[10px]">
-                    {formatAxis(model.top * share)}
-                  </text>
-                </g>
-              );
-            })}
-
-            {model.labels.map(({ share, text }) => (
-              <text
-                key={share}
-                x={PAD.left + model.plotW * share}
-                y={HEIGHT - 6}
-                textAnchor={share === 0 ? "start" : share === 1 ? "end" : "middle"}
-                className="fill-muted-foreground text-[10px] tabular-nums"
-              >
-                {text}
-              </text>
-            ))}
-
-            {model.runs.map(({ split, spots }) => {
-              const key = `${split}-${spots[0]!.x}`;
-              if (split) return <Stack key={key} spots={spots} keys={phases.map((phase) => phase.key)} y={model.y} apart={model.step >= 10} />;
-              const points = spots.map((spot) => ({ x: spot.x, y: model.y(model.heightOf(spot.point)) }));
-              const ink = stacked ? "var(--muted-foreground)" : "var(--brand)";
-              if (points.length === 1) return <circle key={key} cx={points[0]!.x} cy={points[0]!.y} r="3" fill={ink} />;
-              const line = pathOf(points);
-              return (
-                <g key={key}>
-                  <path
-                    d={`${line}L${points[points.length - 1]!.x.toFixed(1)},${baseline}L${points[0]!.x.toFixed(1)},${baseline}Z`}
-                    fill={stacked ? ink : `url(#${gradient})`}
-                    fillOpacity={stacked ? 0.12 : 1}
-                  />
-                  <path d={line} fill="none" stroke={ink} strokeWidth={stacked ? 1.5 : 2} strokeLinejoin="round" strokeLinecap="round" />
-                </g>
-              );
-            })}
-
-            {/* Failed checks, on their own strip under the plot. */}
-            {series.map((point, index) =>
-              point.down > 0 ? (
-                <rect
-                  key={point.t}
-                  x={model.x(model.times[index] ?? model.first) - Math.max(3, Math.min(8, model.step - 1)) / 2}
-                  y={baseline + 5}
-                  width={Math.max(3, Math.min(8, model.step - 1))}
-                  height="5"
-                  rx="1.5"
-                  fill="var(--state-down)"
-                />
-              ) : null
-            )}
-
-            {hovered && (
-              <g>
-                <line x1={hoveredX} x2={hoveredX} y1={PAD.top} y2={baseline} stroke="var(--foreground)" strokeOpacity="0.5" strokeWidth="1" />
-                {hovered.avgMs !== null && (
-                  <circle
-                    cx={hoveredX}
-                    cy={model.y(model.heightOf(hovered))}
-                    r="4.5"
-                    fill={stacked ? "var(--foreground)" : "var(--brand)"}
-                    stroke="var(--surface)"
-                    strokeWidth="2"
-                  />
-                )}
-              </g>
-            )}
-          </svg>
-        )}
-
-        {model && hovered && (
-          <div
-            className="pointer-events-none absolute top-1 z-10 rounded-lg border border-border bg-surface px-3 py-2 shadow-lg shadow-black/10 dark:shadow-black/40"
-            style={{
-              width: TIP,
-              // Beside the crosshair, on whichever side has room, and never outside the chart.
-              left: Math.max(0, hoveredX > width - TIP - 20 ? hoveredX - TIP - 10 : hoveredX + 10),
-            }}
-          >
-            <p className="text-xs text-muted-foreground">{full.format(new Date(hovered.t))}</p>
-            {canSplit && hovered.phases && hovered.avgMs !== null ? (
-              <dl className="mt-1.5 space-y-1 text-xs">
-                {/* Top to bottom as they lie in the stack. */}
-                {[...phases].reverse().map(({ key, label }) => (
-                  <div key={key} className="flex items-center gap-2">
-                    <Swatch phase={key} />
-                    <dt className="text-muted-foreground">{label}</dt>
-                    <dd className="ml-auto font-mono tabular-nums text-foreground">{formatPhase(hovered.phases![key])}</dd>
-                  </div>
-                ))}
-                <div className="flex items-center gap-2 border-t border-border pt-1">
-                  <dt className="font-medium text-foreground">Total</dt>
-                  <dd className="ml-auto font-mono font-medium tabular-nums text-foreground">{formatMs(hovered.avgMs)}</dd>
-                </div>
-              </dl>
-            ) : (
-              <p className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground">
-                {hovered.avgMs === null ? "No response" : formatMs(hovered.avgMs)}
-              </p>
-            )}
-            {!stacked && hovered.minMs !== null && hovered.maxMs !== null && hovered.minMs !== hovered.maxMs && (
-              <p className="mt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
-                {formatMs(hovered.minMs)} to {formatMs(hovered.maxMs)}
-              </p>
-            )}
-            {hovered.down > 0 && (
-              <p className="mt-1.5 flex items-center gap-2 text-xs text-foreground">
-                <span className="size-2 rounded-[2px] bg-down" aria-hidden="true" />
-                {hovered.down} of {hovered.up + hovered.down} checks failed
-              </p>
-            )}
+        {rows.length === 0 ? (
+          <p className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">No checks in this range yet.</p>
+        ) : (
+          <div aria-hidden="true">
+            <AreaChart
+              // The two views have different series, so each reveals as its own chart.
+              key={stacked ? "phases" : "total"}
+              data={rows}
+              margin={MARGIN}
+              stacked={stacked}
+              revealSignature={range}
+              style={{ aspectRatio: "auto", height: CHART_HEIGHT, touchAction: "pan-y" }}
+            >
+              <Grid horizontal numTicksRows={ROWS} />
+              {stacked
+                ? phases.map(({ key }) => (
+                    <Area key={key} dataKey={key} fill={COLOR[key].fill} fillOpacity={0.8} fadeBottom={0} strokeWidth={1.5} showHighlight={false} connectNulls={false} />
+                  ))
+                : null}
+              {anyPlain ? <Area dataKey="plain" fill="var(--muted-foreground)" fillOpacity={0.14} fadeBottom={0} strokeWidth={1.5} showHighlight={false} connectNulls={false} /> : null}
+              {compared ? <Area dataKey="previous" fill={BEFORE} stroke={BEFORE} fadeBottom={100} fillOpacity={0.14} connectNulls={false} /> : null}
+              {stacked ? null : <Area dataKey="total" fill={NOW} stroke={NOW} fadeBottom={100} fillOpacity={0.22} strokeWidth={2} connectNulls={false} />}
+              <LoneBuckets stacked={stacked} phases={phases} />
+              <FailedChecks />
+              <KeyboardPoint index={active} />
+              <YAxis numTicks={ROWS} formatValue={formatAxis} />
+              <XAxis numTicks={Math.min(5, Math.max(2, days <= 1 ? 5 : days))} labels={labels} labelClassName="tabular-nums" />
+              <ChartTooltip
+                showDatePill={false}
+                showDots={!stacked}
+                dateLabels={labels}
+                content={({ point }) => <Reading row={point as unknown as Row} phases={canSplit ? phases : []} coloured={stacked} before={compared ? PERIOD[range].before : null} />}
+              />
+              <ChartShaderReveal affect={{ grid: true }} blend={resolvedTheme === "dark" ? "plus-lighter" : "normal"} fx={{ coreWhite: 0.35 }} hoverRadius={36} palette="series" />
+            </AreaChart>
           </div>
-        )}
-
-        {width > 0 && series.length === 0 && (
-          <p className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">
-            No checks in this range yet.
-          </p>
         )}
         {/* The arrow keys read the same figures out. */}
         <p className="sr-only" aria-live="polite">
-          {hovered &&
-            `${full.format(new Date(hovered.t))}: ${hovered.avgMs === null ? "no response" : formatMs(hovered.avgMs)}${
-              hovered.phases ? `, ${phases.map(({ key, label }) => `${label} ${formatPhase(hovered.phases![key])}`).join(", ")}` : ""
-            }${hovered.down ? `, ${hovered.down} failed` : ""}`}
+          {hovered && spoken(hovered, phases, compared ? PERIOD[range].before : null)}
         </p>
       </div>
 
-      {(canSplit || anyFailed) && (
+      {(canSplit || anyFailed || compared) && (
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
           {canSplit && <Segmented label="Show" value={view} options={VIEWS} onChange={setView} />}
           <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            {compared && (
+              <>
+                <li className="flex items-center gap-1.5">
+                  <Line color={NOW} />
+                  {PERIOD[range].now}
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <Line color={BEFORE} />
+                  {PERIOD[range].before}
+                </li>
+              </>
+            )}
             {stacked &&
               phases.map(({ key, label, avg }) => (
                 <li key={key} className="flex items-center gap-1.5">
@@ -354,39 +216,131 @@ export default function ResponseChart({ series, range, stale = false }: Props) {
   );
 }
 
-/** One stretch of buckets as layers, the first phase at the bottom. */
-function Stack({ spots, keys, y, apart }: { spots: Spot[]; keys: PhaseKey[]; y: (ms: number) => number; apart: boolean }) {
-  // Heights at which each layer starts and ends, per bucket.
-  const edges = spots.map(({ point }) => {
-    let sum = 0;
-    return [0, ...keys.map((key) => (sum += point.phases![key]))];
-  });
-  if (spots.length === 1) {
-    // One bucket has no width of its own: a bar stands for it.
-    return keys.map((key, layer) => {
-      const from = y(edges[0]![layer]!);
-      const to = y(edges[0]![layer + 1]!);
-      return <rect key={key} x={spots[0]!.x - (apart ? 6 : 1.5)} width={apart ? 12 : 3} y={to} height={Math.max(0, from - to)} fill={COLOR[key].fill} />;
-    });
-  }
-  const side = (layer: number) => spots.map((spot, index) => ({ x: spot.x, y: y(edges[index]![layer]!) }));
+function nearest(rows: Row[], at: number | null) {
+  if (at === null || rows.length === 0) return null;
+  const away = (i: number) => Math.abs(rows[i]!.date.getTime() - at);
+  return rows.reduce((best, _, i) => (away(i) < away(best) ? i : best), 0);
+}
+
+/** What the tooltip says about one bucket. */
+function Reading({ row, phases, coloured, before }: { row: Row; phases: { key: PhaseKey; label: string }[]; coloured: boolean; before: string | null }) {
+  const { point } = row;
   return (
-    <>
-      {keys.map((key, layer) => (
-        <path key={key} d={`${pathOf(side(layer + 1))}${pathOf(side(layer).reverse()).replace("M", "L")}Z`} fill={COLOR[key].fill} />
-      ))}
-      {/* A line of the page's own colour keeps neighbouring layers apart, where
-          the buckets are wide enough for it not to swallow a narrow spike. */}
-      {apart && keys.slice(1).map((key, layer) => (
-        <path key={key} d={pathOf(side(layer + 1))} fill="none" stroke="var(--surface)" strokeWidth="1" />
-      ))}
-    </>
+    <div className="w-52 px-3 py-2">
+      <p className="text-xs text-muted-foreground">{full.format(row.date)}</p>
+      <dl className="mt-1.5 space-y-1 text-xs">
+        {/* Top to bottom as they lie in the stack. */}
+        {point?.avgMs != null &&
+          point.phases &&
+          [...phases].reverse().map(({ key, label }) => (
+            <div key={key} className="flex items-center gap-2">
+              {coloured && <Swatch phase={key} />}
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="ml-auto font-mono tabular-nums text-foreground">{formatPhase(point.phases![key])}</dd>
+            </div>
+          ))}
+        <div className="flex items-center gap-2 border-border not-first:border-t not-first:pt-1">
+          {!coloured && <Line color={NOW} />}
+          <dt className="font-medium text-foreground">{point ? "Total" : "No checks"}</dt>
+          {point && <dd className="ml-auto font-mono font-medium tabular-nums text-foreground">{point.avgMs === null ? "No response" : formatMs(point.avgMs)}</dd>}
+        </div>
+        {before && row.before !== null && (
+          <div className="flex items-center gap-2">
+            <Line color={BEFORE} />
+            <dt className="text-muted-foreground">{before}</dt>
+            <dd className="ml-auto font-mono tabular-nums text-foreground">{formatMs(row.before)}</dd>
+          </div>
+        )}
+      </dl>
+      {!coloured && point && point.minMs !== null && point.maxMs !== null && point.minMs !== point.maxMs && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Between <span className="font-mono tabular-nums">{formatMs(point.minMs)}</span> and <span className="font-mono tabular-nums">{formatMs(point.maxMs)}</span>
+        </p>
+      )}
+      {point && point.down > 0 && (
+        <p className="mt-1.5 flex items-center gap-2 text-xs text-foreground">
+          <span className="size-2 rounded-[2px] bg-down" aria-hidden="true" />
+          {point.down} of {point.up + point.down} checks failed
+        </p>
+      )}
+    </div>
   );
 }
 
-const pathOf = (points: { x: number; y: number }[]) => points.map((point, index) => `${index ? "L" : "M"}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join("");
+function spoken({ date: at, point, before }: Row, phases: { key: PhaseKey; label: string }[], period: string | null) {
+  const parts = [point ? (point.avgMs === null ? "no response" : formatMs(point.avgMs)) : "no checks"];
+  if (point?.phases) parts.push(...phases.map(({ key, label }) => `${label} ${formatPhase(point.phases![key])}`));
+  if (period && before !== null) parts.push(`${period} ${formatMs(before)}`);
+  if (point?.down) parts.push(`${point.down} failed`);
+  return `${full.format(at)}: ${parts.join(", ")}`;
+}
+
+/**
+ * A bucket with none of its kind beside it has no line or area to be part of,
+ * like a new monitor's first, or the first one split into phases.
+ */
+function LoneBuckets({ stacked, phases }: { stacked: boolean; phases: { key: PhaseKey }[] }) {
+  const { data, xScale, yScale } = useChartStable();
+  const rows = data as unknown as Row[];
+  const kind = (row: Row | undefined) => (row?.total == null ? null : stacked && row.plain === null ? "split" : "whole");
+  return (
+    <g>
+      {rows.map((row, i) => {
+        const own = kind(row);
+        if (own === null || kind(rows[i - 1]) === own || kind(rows[i + 1]) === own) return null;
+        const x = xScale(row.date) ?? 0;
+        if (!stacked) return <circle key={i} cx={x} cy={yScale(row.total!) ?? 0} r="3" fill={NOW} />;
+        const parts = own === "split" ? phases.map(({ key }) => ({ ms: row[key] ?? 0, fill: COLOR[key].fill })) : [{ ms: row.total!, fill: "var(--muted-foreground)" }];
+        let sum = 0;
+        return parts.map(({ ms, fill }) => {
+          const bottom = yScale(sum) ?? 0;
+          const top = yScale((sum += ms)) ?? 0;
+          return <rect key={`${i}${fill}`} x={x - 1.5} y={top} width="3" height={Math.max(0, bottom - top)} fill={fill} />;
+        });
+      })}
+    </g>
+  );
+}
+
+/** Failed checks, on their own strip under the plot. */
+function FailedChecks() {
+  const { data, xScale, innerWidth, innerHeight } = useChartStable();
+  const rows = data as unknown as Row[];
+  const width = Math.max(3, Math.min(8, innerWidth / Math.max(1, rows.length - 1) - 1));
+  return (
+    <g>
+      {rows.map((row) =>
+        row.point && row.point.down > 0 ? (
+          <rect key={row.point.t} x={(xScale(row.date) ?? 0) - width / 2} y={innerHeight + 5} width={width} height="5" rx="1.5" fill="var(--state-down)" />
+        ) : null
+      )}
+    </g>
+  );
+}
+
+/** Puts the chart's crosshair where the arrow keys are. */
+function KeyboardPoint({ index }: { index: number | null }) {
+  // The chart hands its own store down, only typed as read-only.
+  const store = useChartHoverStore() as WritableChartHoverStore | null;
+  const { data, lines, xScale, yScale } = useChartStable();
+  useEffect(() => {
+    const row = index === null ? undefined : data[index];
+    if (!store || index === null || !row) return;
+    const yPositions: Record<string, number> = {};
+    for (const { dataKey, plotKey } of lines) {
+      const value = row[plotKey ?? dataKey];
+      if (typeof row[dataKey] === "number" && typeof value === "number") yPositions[dataKey] = yScale(value) ?? 0;
+    }
+    const mine = { point: row, index, x: xScale(row.date as Date) ?? 0, yPositions };
+    store.releasePointer?.();
+    store.setTooltipData(mine);
+    return () => store.setTooltipData((now) => (now === mine ? null : now));
+  }, [store, data, lines, xScale, yScale, index]);
+  return null;
+}
 
 const Swatch = ({ phase }: { phase: PhaseKey }) => <span className={`size-2 shrink-0 rounded-[2px] ${COLOR[phase].dot}`} aria-hidden="true" />;
+const Line = ({ color }: { color: string }) => <span className="h-0.5 w-3 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />;
 
 const formatPhase = (ms: number) => (ms > 0 && ms < 1 ? "<1 ms" : formatMs(ms));
 const formatAxis = (ms: number) => (ms >= 1000 ? `${+(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);

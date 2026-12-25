@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -16,7 +17,6 @@ import { RANGE_KEYS, type CheckRow, type Incident, type RangeKey } from "../../l
 import { everyText, isHttp, kindOf } from "../../lib/monitor";
 import { StatusDot, STATE_LABEL } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
-import ResponseChart from "../uptime/ResponseChart";
 import EmptyState from "../app/EmptyState";
 import Page from "../app/Page";
 import Menu from "../ui/Menu";
@@ -25,6 +25,16 @@ import { button, small } from "../ui/styles";
 import ConfirmDialog from "./ConfirmDialog";
 import SitePreview from "./SitePreview";
 import PageOutline from "./PageOutline";
+
+// The chart brings a drawing library and shaders of its own: they load with it,
+// after the figures, into a space of the same height.
+const ChartMissing = () => (
+  <p className="grid h-60 place-items-center text-sm text-muted-foreground">The chart could not load. Reload the page to try again.</p>
+);
+const ResponseChart = dynamic(() => import("../uptime/ResponseChart").catch(() => ({ default: ChartMissing })), {
+  ssr: false,
+  loading: () => <div className="h-60" aria-hidden="true" />,
+});
 
 const RANGE_OPTIONS = RANGE_KEYS.map((value) => ({ value, label: value }));
 const RANGE_WORDS: Record<RangeKey, string> = {
@@ -83,7 +93,7 @@ export default function ServiceView({ id }: { id: string }) {
     );
   }
 
-  const { service, stats, incidents, checks, series, canOperate } = data;
+  const { service, stats, incidents, checks, series, previous, canOperate } = data;
   // While another range loads, the previous one is still on screen.
   const stale = data.range !== range;
   const ongoing = incidents.find((incident) => incident.resolvedAt === null);
@@ -247,7 +257,7 @@ export default function ServiceView({ id }: { id: string }) {
         title="Response time"
         aside={<Segmented label="Time range" value={range} options={RANGE_OPTIONS} onChange={setRange} />}
       >
-        <ResponseChart series={series} range={data.range} stale={stale} />
+        <ResponseChart series={series} previous={previous} range={data.range} stale={stale} />
         <dl
           className={`mt-4 flex flex-wrap gap-x-8 gap-y-3 border-t border-border pt-4 transition-opacity duration-200 ${stale ? "opacity-50" : ""}`}
         >

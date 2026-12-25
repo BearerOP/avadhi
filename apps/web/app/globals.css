@@ -24,6 +24,12 @@
   --color-phase-tls: var(--phase-tls);
   --color-phase-wait: var(--phase-wait);
   --color-phase-transfer: var(--phase-transfer);
+
+  /* What components/charts (Bklit UI) paints its text and tooltip with. */
+  --color-chart-label: var(--chart-label);
+  --color-chart-tooltip-background: var(--chart-tooltip-background);
+  --color-chart-tooltip-foreground: var(--chart-tooltip-foreground);
+  --color-chart-tooltip-muted: var(--chart-tooltip-muted);
 }
 
 :root {
@@ -43,6 +49,22 @@
   --phase-tls: #6a4ce2;
   --phase-wait: #0d9488;
   --phase-transfer: #257de0;
+
+  /* Charts: this period, the one before it, and the quiet parts around them.
+     All but the second line follow the theme by themselves. */
+  --chart-line-primary: var(--brand);
+  --chart-line-secondary: #7a5ae0;
+  --chart-background: var(--surface);
+  --chart-foreground: var(--foreground);
+  --chart-foreground-muted: var(--muted-foreground);
+  --chart-label: var(--muted-foreground);
+  --chart-grid: var(--border);
+  --chart-crosshair: var(--muted-foreground);
+  --chart-indicator-color: var(--foreground);
+  --chart-indicator-secondary-color: var(--border);
+  --chart-tooltip-background: var(--surface);
+  --chart-tooltip-foreground: var(--foreground);
+  --chart-tooltip-muted: var(--muted-foreground);
 }
 
 .dark {
@@ -62,6 +84,8 @@
   --phase-tls: #9887ef;
   --phase-wait: #00a888;
   --phase-transfer: #338ced;
+
+  --chart-line-secondary: #9887ef;
 }
 
 @layer base {

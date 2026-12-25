@@ -341,6 +341,25 @@ describe("a monitor's checks", () => {
     expect(day.series[0]!.phases).toEqual({ dns: 10, connect: 20, tls: 0, wait: 60, transfer: 10 });
   });
 
+  test("the period before comes with each range, on this period's times", async () => {
+    const now = new Date();
+    const hour = Math.floor(now.getTime() / HOUR) * HOUR;
+    // Ago in hours, up, ms: one now, then one in each of the 24 hours, 7 days and 30 days before.
+    const checks: [number, boolean, number][] = [[3, true, 100], [30, true, 200], [31, false, 0], [8 * 24, true, 300], [40 * 24, true, 400]];
+    for (const [ago, up, ms] of checks) await check(up, new Date(hour - ago * HOUR), ms);
+    const previous = async (range: "24h" | "7d" | "30d" | "90d") => (await getServiceDetail(await row(), range, now)).previous;
+    const hoursAgo = (points: { t: string; avgMs: number | null }[]) => points.map(({ t, avgMs }) => [(hour - Date.parse(t)) / HOUR, avgMs]);
+
+    expect(hoursAgo(await previous("24h"))).toEqual([[7, null], [6, 200]]);
+    expect(hoursAgo(await previous("7d"))).toEqual([[24, 300]]);
+    expect((await previous("30d")).map((point) => point.avgMs)).toEqual([400]);
+    // The first hour of the week has the same hour of the week before.
+    await check(true, new Date(hour - 14 * 24 * HOUR), 500);
+    expect((await previous("7d"))[0]).toEqual({ t: new Date(hour - 7 * 24 * HOUR).toISOString(), avgMs: 500 });
+    // Nothing is kept from before the 90 days.
+    expect(await previous("90d")).toEqual([]);
+  });
+
   test("old checks go only once they are added up", async () => {
     const now = new Date();
     const old = new Date(Math.floor(now.getTime() / HOUR) * HOUR - 10 * 24 * HOUR + 60_000);
