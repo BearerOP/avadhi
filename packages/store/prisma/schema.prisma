@@ -78,10 +78,47 @@ model Project {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   websites  Website[]
+  escalation EscalationStep[]
   user      User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
   user_id   String
 
   @@index([user_id])
+}
+
+// One level of a project's escalation: who is told, and how long after an
+// outage starts. Level 1 waits 0 minutes. A project with no steps alerts its
+// owner at once, as before escalation existed.
+model EscalationStep {
+  id           String   @id @default(uuid())
+  project_id   String
+  position     Int
+  afterMinutes Int      @default(0)
+  emails       String[]
+  createdAt    DateTime @default(now())
+  project      Project  @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@unique([project_id, position])
+}
+
+// One outage of one service, from its first failed check to its next good
+// one. `level` is the highest escalation level already alerted; acknowledging
+// stops it from rising. The token is the secret in the email's link.
+model Incident {
+  id             String    @id @default(uuid())
+  website_id     String
+  startedAt      DateTime  @default(now())
+  acknowledgedAt DateTime?
+  resolvedAt     DateTime?
+  cause          String    @default("")
+  status_code    Int?
+  level          Int       @default(0)
+  ackToken       String    @unique
+  /** Everyone alerted so far, told again when it is over. */
+  notified       String[]
+  Website        Website   @relation(fields: [website_id], references: [id], onDelete: Cascade)
+
+  @@index([website_id, resolvedAt])
+  @@index([resolvedAt, acknowledgedAt])
 }
 
 // One monitored address (a "service" in the product).
@@ -92,6 +129,7 @@ model Website {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   ticks WebsiteTick[]
+  incidents Incident[]
   statusPages StatusPageService[]
   user User? @relation(fields: [user_id], references: [id], onDelete: Cascade)
   user_id String?
