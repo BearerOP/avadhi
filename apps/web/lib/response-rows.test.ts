@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { breaksOf, rowsOf } from "./response-rows";
+import { breaksOf, pausedIn, rowsOf } from "./response-rows";
 
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 11, 25, 10);
@@ -112,6 +112,26 @@ describe("rows of the response chart", () => {
   test("a stretch before the first check is found where the axis covers it", () => {
     const rows = rowsOf([now(60), now(65), now(70)], Array.from({ length: 10 }, (_, i) => then(i * 5)));
     expect(breaksOf(rows, 5 * MIN)).toEqual([{ after: null, before: T0 + 60 * MIN, from: T0, to: T0 + 60 * MIN }]);
+  });
+
+  test("a stretch is a pause where pauses cover it", () => {
+    const stretch = { from: T0 + 15 * MIN, to: T0 + 120 * MIN };
+    const told = (...spans: [number, number | null][]) => {
+      const { how, spans: joined } = pausedIn(stretch, spans.map(([from, to]) => ({ from: at(from), to: to === null ? null : at(to) })), 10 * MIN);
+      return [how, ...joined.map(({ from, to }) => [(from - T0) / MIN, (to - T0) / MIN])];
+    };
+    expect(told()).toEqual(["not"]);
+    // Ended before, or began after.
+    expect(told([0, 15], [120, 130])).toEqual(["not"]);
+    expect(told([14, 121])).toEqual(["whole", [14, 121]]);
+    // The checks around it are up to an interval away.
+    expect(told([20, 115])).toEqual(["whole", [20, 115]]);
+    expect(told([20, 114])).toEqual(["partly", [20, 114]]);
+    // It and its project, in any order, one inside the other.
+    expect(told([60, 119], [12, 70], [20, 30])).toEqual(["whole", [12, 119]]);
+    expect(told([20, 40], [60, 80])).toEqual(["partly", [20, 40], [60, 80]]);
+    expect(told([16, null])).toEqual(["whole", [16, Infinity]]);
+    expect(told([80, null])).toEqual(["partly", [80, Infinity]]);
   });
 
   test("times only go forward", () => {

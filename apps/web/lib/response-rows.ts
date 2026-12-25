@@ -1,4 +1,4 @@
-import type { PhaseTimes, PreviousPoint, SeriesPoint } from "./types";
+import type { PauseSpan, PhaseTimes, PreviousPoint, SeriesPoint } from "./types";
 
 /** One place on the response chart's time axis. */
 export interface Row extends Record<string, unknown>, Record<keyof PhaseTimes, number | null> {
@@ -144,4 +144,28 @@ export function breaksOf(rows: Row[], bucketMs: number, lastCheck?: number): Bre
     breaks.push({ after, before: null, from: Math.min(Math.max(after, lastCheck ?? after + bucketMs), to), to });
   }
   return breaks;
+}
+
+export interface Paused {
+  /** Whether a stretch without checks was a pause: all of it, or some. */
+  how: "whole" | "partly" | "not";
+  /** The pauses in it, joined where they overlap; `to` is Infinity for one that lasts. */
+  spans: { from: number; to: number }[];
+}
+
+/**
+ * How much of a stretch was a pause. The last check before one and the first
+ * after it are up to an interval away, which `slackMs` allows for.
+ */
+export function pausedIn({ from, to }: Pick<Break, "from" | "to">, pauses: PauseSpan[], slackMs: number): Paused {
+  const spans: Paused["spans"] = [];
+  const all = pauses.map((pause) => ({ from: Date.parse(pause.from), to: pause.to === null ? Infinity : Date.parse(pause.to) })).sort((a, b) => a.from - b.from);
+  for (const span of all) {
+    if (span.to <= from || span.from >= to) continue;
+    const last = spans[spans.length - 1];
+    if (last && span.from <= last.to) last.to = Math.max(last.to, span.to);
+    else spans.push(span);
+  }
+  const covered = spans.reduce((sum, span) => sum + Math.min(span.to, to) - Math.max(span.from, from), 0);
+  return { how: spans.length === 0 ? "not" : to - from - covered <= slackMs ? "whole" : "partly", spans };
 }

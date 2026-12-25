@@ -306,8 +306,33 @@ export async function pruneChecks(now = new Date()): Promise<number> {
 export const catchUpHours = (now = new Date()) =>
   rebuildHours(new Date(hourOf(now).getTime() - RAW_DAYS * DAY_MS + HOUR_MS), new Date(now.getTime() + HOUR_MS));
 
-/** Once an hour: the hours that are over are added up afresh, then old checks go. */
+/**
+ * Keeps how long monitors rested, when they run again: since they were paused
+ * themselves, or since their project was. Nothing is kept of those that were
+ * not. A check may still have finished after that, or the monitor may have come
+ * to a paused project later, so it rested from its last check on; once the
+ * checks themselves are gone, the sums still know the hour.
+ */
+export async function recordPauses(tx: Prisma.TransactionClient, ids: string[], since: "monitor" | "project", now = new Date()) {
+  // Locked first, so one that is being removed is left out and does not fail the rest.
+  await tx.$queryRaw`SELECT 1 FROM "Website" WHERE "id" = ANY(${ids}::text[]) ORDER BY "id" FOR NO KEY UPDATE`;
+  const start = since === "monitor" ? Prisma.sql`w."pausedAt"` : Prisma.sql`p."pausedAt"`;
+  await tx.$executeRaw`
+    INSERT INTO "Pause" ("id", "website_id", "startedAt", "endedAt")
+    SELECT gen_random_uuid()::text, rest."id", rest.start, ${utc(now)}::timestamp FROM (
+      SELECT w."id", GREATEST(${start}, w."createdAt", COALESCE(
+        (SELECT MAX(t."createdAt") FROM "WebsiteTick" t WHERE t."website_id" = w."id"),
+        (SELECT MAX(h."hour") + INTERVAL '1 hour' FROM "HourlyStat" h WHERE h."website_id" = w."id")
+      )) AS start
+      FROM "Website" w LEFT JOIN "Project" p ON p."id" = w."project_id"
+      WHERE w."id" = ANY(${ids}::text[]) AND ${start} IS NOT NULL
+    ) rest WHERE rest.start < ${utc(now)}::timestamp
+  `;
+}
+
+/** Once an hour: the hours that are over are added up afresh, then old checks and pauses go. */
 export async function keepHouse(now = new Date()): Promise<number> {
+  await prismaClient.pause.deleteMany({ where: { endedAt: { lt: new Date(now.getTime() - HOURLY_DAYS * DAY_MS) } } });
   await rebuildHours(new Date(hourOf(now).getTime() - 2 * DAY_MS), hourOf(now));
   return pruneChecks(now);
 }

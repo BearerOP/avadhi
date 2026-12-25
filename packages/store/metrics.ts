@@ -124,12 +124,20 @@ export type RangeKey = keyof typeof RANGES;
 export const isRangeKey = (value: unknown): value is RangeKey =>
   typeof value === "string" && Object.prototype.hasOwnProperty.call(RANGES, value);
 
+export interface PauseSpan {
+  from: string;
+  /** Null while it lasts. */
+  to: string | null;
+}
+
 export interface ServiceDetail {
   service: ServiceSummary;
   range: RangeKey;
   series: SeriesPoint[];
   /** The same length of time just before, moved onto this one. Empty when it is no longer kept. */
   previous: PreviousPoint[];
+  /** When it was paused, itself or with its project. Oldest first; they may overlap. */
+  pauses: PauseSpan[];
   stats: {
     avgMs: number | null;
     p95Ms: number | null;
@@ -384,11 +392,17 @@ export async function getServiceDetail(
   const { ms, bucketSeconds } = RANGES[range];
   const since = new Date(now.getTime() - ms).toISOString();
 
-  const [summaries, figures, previous, incidents, ticks] = await Promise.all([
+  const [summaries, figures, previous, incidents, rests, ticks] = await Promise.all([
     summarizeServices([website], now),
     ms <= 7 * DAY_MS ? fromChecks(website.id, since, bucketSeconds) : fromHours(website.id, since, bucketSeconds),
     before(website.id, now, ms, bucketSeconds),
     findIncidents([website.id], new Date(since)),
+    prismaClient.pause.findMany({
+      where: { website_id: website.id, endedAt: { gt: new Date(since) } },
+      orderBy: { endedAt: "desc" },
+      take: 500,
+      select: { startedAt: true, endedAt: true },
+    }),
     prismaClient.websiteTick.findMany({
       where: { website_id: website.id },
       orderBy: { createdAt: "desc" },
@@ -402,6 +416,11 @@ export async function getServiceDetail(
     range,
     ...figures,
     previous,
+    pauses: [
+      ...rests.map(({ startedAt, endedAt }) => ({ from: startedAt.toISOString(), to: endedAt.toISOString() })),
+      // Checked after that, it came to a paused project later (see recordPauses).
+      ...[website.pausedAt, website.project?.pausedAt].flatMap((at) => (at ? [{ from: [at.toISOString(), summaries[0]!.lastCheckedAt ?? ""].sort()[1]!, to: null }] : [])),
+    ].sort((a, b) => a.from.localeCompare(b.from)),
     incidents: incidents.slice(0, 50),
     checks: ticks.map((tick) => ({
       id: tick.id,

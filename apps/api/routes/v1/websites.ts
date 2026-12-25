@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { runCheck } from "checker";
 import { Router } from "express";
 import { prismaClient, type Prisma } from "store/client";
+import { recordPauses } from "store/checks";
 import { getServiceDetail, isRangeKey, monitorColumns, summarizeServices, type ServiceSummary } from "store/metrics";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, projectFor, websiteFor } from "../../utils/access";
@@ -150,14 +151,26 @@ const removeIfEmpty = (projectId: string | null) =>
 
 /** Pauses or resumes those that are not yet so. Returns how many changed; resuming leaves the rest and their outages alone. */
 async function setPaused(ids: string[], paused: boolean) {
-  const { count } = await prismaClient.website.updateMany({
-    where: { id: { in: ids }, pausedAt: paused ? null : { not: null } },
-    // A check that was queued before the pause may never have run.
-    data: paused ? { pausedAt: new Date() } : { pausedAt: null, ...afresh(), queuedAt: null },
-  });
+  const count = paused
+    ? (await prismaClient.website.updateMany({ where: { id: { in: ids }, pausedAt: null }, data: { pausedAt: new Date() } })).count
+    : await prismaClient.$transaction(async (tx) => {
+        // Locked, so two at once do not both keep the same pause.
+        const resting = (await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Website" WHERE "id" = ANY(${ids}::text[]) AND "pausedAt" IS NOT NULL ORDER BY "id" FOR NO KEY UPDATE`).map(({ id }) => id);
+        await recordPauses(tx, resting, "monitor");
+        // A check that was queued before the pause may never have run.
+        await tx.website.updateMany({ where: { id: { in: resting } }, data: { pausedAt: null, ...afresh(), queuedAt: null } });
+        return resting.length;
+      });
   // Even those paused already: the closing may have failed that time.
   if (paused) await closeQuietly({ id: { in: ids } });
   return count;
+}
+
+/** Moves monitors to another project. Those of a paused one rested until now. */
+async function moveTo(tx: Prisma.TransactionClient, ids: string[], projectId: string) {
+  const moving = await tx.website.findMany({ where: { id: { in: ids }, NOT: { project_id: projectId } }, select: { id: true } });
+  await recordPauses(tx, moving.map(({ id }) => id), "project");
+  await tx.website.updateMany({ where: { id: { in: ids } }, data: { project_id: projectId } });
 }
 
 // The same change for several monitors: pause, resume, or move to a project
@@ -201,7 +214,7 @@ websitesRouter.post(
       target = { id: created.id, teamId: teams[0]!.id };
     }
     await leaveOtherPages(ids, target.teamId);
-    await prismaClient.website.updateMany({ where: { id: { in: ids } }, data: { project_id: target.id } });
+    await prismaClient.$transaction((tx) => moveTo(tx, ids, target.id));
     for (const left of new Set(websites.map((website) => website.project_id))) await removeIfEmpty(left);
     invalidate(orgId);
     return { changed: ids.length, held: 0 };
@@ -216,6 +229,7 @@ websitesRouter.patch(
     const { website, team } = await websiteFor(access, req.params.id as string, "team.operate");
 
     const data: Prisma.WebsiteUncheckedUpdateInput = {};
+    let projectId: string | null = null;
     if (body.name !== undefined) data.name = valid(cleanName(body.name), "name").name;
     // The settings are sent whole or not at all.
     if (body.url !== undefined) {
@@ -229,12 +243,15 @@ websitesRouter.patch(
     if (body.projectId !== undefined) {
       const target = await projectFor(access, String(body.projectId), "team.operate");
       if (target.team.orgId !== team.orgId) throw new HttpError(400, "That project is in another organization", "project");
-      data.project_id = target.project.id;
+      projectId = target.project.id;
       if (target.team.id !== team.id) await leaveOtherPages([website.id], target.team.id);
     }
-    if (Object.keys(data).length === 0) throw new HttpError(400, "Nothing to change was sent");
+    if (Object.keys(data).length === 0 && !projectId) throw new HttpError(400, "Nothing to change was sent");
 
-    const updated = await prismaClient.website.update({ where: { id: website.id }, data, select: PLAIN });
+    const updated = await prismaClient.$transaction(async (tx) => {
+      if (projectId) await moveTo(tx, [website.id], projectId);
+      return tx.website.update({ where: { id: website.id }, data, select: PLAIN });
+    });
     if (updated.project_id !== website.project_id) await removeIfEmpty(website.project_id);
     invalidate(team.orgId);
     return updated;

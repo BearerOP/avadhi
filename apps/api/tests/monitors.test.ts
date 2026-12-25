@@ -385,9 +385,114 @@ describe("a monitor's checks", () => {
   });
 });
 
+const bulk = (ids: string[], body: object, who = owner) => call(who, "POST", "/website/bulk", { ids, ...body });
+const make = async (name: string, extra: object = {}) => (await add({ name, url: at("/"), ...extra })).data as { id: string; project_id: string };
+
+describe("pauses are kept", () => {
+  const ago = (hours: number) => new Date(Date.now() - hours * HOUR);
+  const old = async (name: string) => {
+    const made = await make(name);
+    await db.website.update({ where: { id: made.id }, data: { createdAt: ago(100) } });
+    return made;
+  };
+  const kept = async (id: string) =>
+    (await db.pause.findMany({ where: { website_id: id }, orderBy: { startedAt: "asc" } })).map(({ startedAt, endedAt }) => [startedAt, endedAt].map((time) => Math.round((Date.now() - time.getTime()) / HOUR)));
+  const rest = (id: string, hours: number) => db.website.update({ where: { id }, data: { pausedAt: ago(hours) } });
+  const restAll = (id: string, hours: number) => db.project.update({ where: { id }, data: { pausedAt: ago(hours) } });
+
+  test("once a monitor runs again, and only once", async () => {
+    const a = await old("Rest A");
+    await rest(a.id, 5);
+    // Pausing what is paused does not begin anew.
+    await call(owner, "PUT", `/website/${a.id}/paused`, { paused: true });
+    expect(await kept(a.id)).toEqual([]);
+    const resume = () => call(owner, "PUT", `/website/${a.id}/paused`, { paused: false });
+    const answers = await Promise.all([resume(), resume(), resume(), resume()]);
+    expect(answers.map((answer) => answer.status)).toEqual([200, 200, 200, 200]);
+    await resume();
+    expect(await kept(a.id)).toEqual([[5, 0]]);
+  });
+
+  test("for several, and only those that were paused", async () => {
+    const [a, b] = [await old("Rest B"), await old("Rest C")];
+    await rest(a.id, 3);
+    expect((await bulk([a.id, b.id], { action: "resume" })).data).toEqual({ changed: 1, held: 0 });
+    expect([await kept(a.id), await kept(b.id)]).toEqual([[[3, 0]], []]);
+  });
+
+  test("with a project, from when each monitor was last checked in it", async () => {
+    const [a, b, c] = [await old("Rest D"), await old("Rest E"), await make("Rest F")];
+    await bulk([b.id, c.id], { action: "move", projectId: a.project_id });
+    await db.websiteTick.create({ data: { website_id: b.id, region_id: region, status: "UP", response_time_ms: 5, status_code: 200, status_text: "", createdAt: ago(4) } });
+    await db.website.update({ where: { id: c.id }, data: { createdAt: ago(2) } });
+    await restAll(a.project_id, 9);
+    const resume = () => call(owner, "PUT", `/project/${a.project_id}/paused`, { paused: false });
+    await Promise.all([resume(), resume(), resume()]);
+    expect([await kept(a.id), await kept(b.id), await kept(c.id)]).toEqual([[[9, 0]], [[4, 0]], [[2, 0]]]);
+  });
+
+  test("not from before a monitor came to a paused project", async () => {
+    const [a, b] = [await old("Rest L"), await old("Rest M")];
+    await bulk([b.id], { action: "move", projectId: a.project_id });
+    await restAll(a.project_id, 90);
+    // One checked 6 hours ago; of the other only the sums are left.
+    await db.websiteTick.create({ data: { website_id: a.id, region_id: region, status: "UP", response_time_ms: 5, status_code: 200, status_text: "", createdAt: ago(6) } });
+    const hour = new Date(Math.floor(Date.now() / HOUR) * HOUR - 40 * HOUR);
+    await db.hourlyStat.create({ data: { website_id: b.id, hour, up: 1 } });
+    const { pauses } = (await call(owner, "GET", `/website/${a.id}/summary?range=7d`)).data;
+    expect(pauses.map(({ from, to }: { from: string; to: string | null }) => [Math.round((Date.now() - Date.parse(from)) / HOUR), to])).toEqual([[6, null]]);
+    await call(owner, "PUT", `/project/${a.project_id}/paused`, { paused: false });
+    expect(await kept(a.id)).toEqual([[6, 0]]);
+    expect((await db.pause.findFirstOrThrow({ where: { website_id: b.id } })).startedAt).toEqual(new Date(hour.getTime() + HOUR));
+  });
+
+  test("one removed, or moved in, at the same moment fails nothing", async () => {
+    for (let round = 0; round < 8; round++) {
+      const [a, b, c] = [await old(`Race A${round}`), await old(`Race B${round}`), await old(`Race C${round}`)];
+      await bulk([b.id], { action: "move", projectId: a.project_id });
+      await restAll(a.project_id, 9);
+      const answers = await Promise.all([
+        call(owner, "PUT", `/project/${a.project_id}/paused`, { paused: false }),
+        round % 2 ? call(owner, "DELETE", `/website/${b.id}`) : bulk([a.id, b.id, c.id], { action: "move", projectId: a.project_id }),
+      ]);
+      expect(answers.map(({ status }) => status < 300)).toEqual([true, true]);
+      expect((await db.project.findUniqueOrThrow({ where: { id: a.project_id } })).pausedAt).toBeNull();
+      // There is a limit to an organization's monitors.
+      await db.website.deleteMany({ where: { id: { in: [a.id, b.id, c.id] } } });
+    }
+  });
+
+  test("when a monitor leaves a paused project, either way", async () => {
+    const [a, b, c, there] = [await old("Rest G"), await old("Rest H"), await old("Rest I"), await make("Rest J")];
+    for (const { project_id } of [a, b]) await restAll(project_id, 6);
+    expect((await bulk([a.id, c.id], { action: "move", projectId: there.project_id })).status).toBe(200);
+    expect((await call(owner, "PATCH", `/website/${b.id}`, { projectId: there.project_id })).status).toBe(200);
+    expect([await kept(a.id), await kept(b.id), await kept(c.id)]).toEqual([[[6, 0]], [[6, 0]], []]);
+    // Staying is not leaving.
+    await restAll(there.project_id, 1);
+    await bulk([a.id], { action: "move", projectId: there.project_id });
+    await call(owner, "PATCH", `/website/${b.id}`, { projectId: there.project_id });
+    expect([(await kept(a.id)).length, (await kept(b.id)).length]).toEqual([1, 1]);
+  });
+
+  test("told with the range they fall in, with those that last, and let go with the history", async () => {
+    const a = await old("Rest K");
+    const span = (from: number, to: number) => ({ website_id: a.id, startedAt: ago(from), endedAt: ago(to) });
+    await db.pause.createMany({ data: [span(26, 20), span(60, 50), span(24 * 92, 24 * 91 + 2), span(24 * 91, 24 * 90)] });
+    await rest(a.id, 2);
+    await restAll(a.project_id, 3);
+    const told = async (range: string) =>
+      (await call(owner, "GET", `/website/${a.id}/summary?range=${range}`)).data.pauses.map(({ from, to }: { from: string; to: string | null }) => [from, to].map((time) => time && Math.round((Date.now() - Date.parse(time)) / HOUR)));
+    expect(await told("24h")).toEqual([[26, 20], [3, null], [2, null]]);
+    expect(await told("7d")).toEqual([[60, 50], [26, 20], [3, null], [2, null]]);
+    await keepHouse();
+    expect((await kept(a.id)).map(([from]) => from)).toEqual([24 * 91, 60, 26]);
+    await db.website.delete({ where: { id: a.id } });
+    expect(await kept(a.id)).toEqual([]);
+  });
+});
+
 describe("several at once", () => {
-  const bulk = (ids: string[], body: object, who = owner) => call(who, "POST", "/website/bulk", { ids, ...body });
-  const make = async (name: string, extra: object = {}) => (await add({ name, url: at("/"), ...extra })).data as { id: string; project_id: string };
 
   test("pause and resume, and a paused project still holds its monitors", async () => {
     const [a, b] = [await make("Bulk A"), await make("Bulk B")];

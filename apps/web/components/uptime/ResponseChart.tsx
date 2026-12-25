@@ -9,10 +9,10 @@ import { ChartShaderReveal } from "@/components/charts/shader-reveal";
 import { ChartTooltip } from "@/components/charts/tooltip";
 import { XAxis } from "@/components/charts/x-axis";
 import { YAxis } from "@/components/charts/y-axis";
-import type { PhaseTimes, PreviousPoint, RangeKey, SeriesPoint } from "../../lib/types";
+import type { PauseSpan, PhaseTimes, PreviousPoint, RangeKey, SeriesPoint } from "../../lib/types";
 import { formatMs } from "../../lib/format";
 import { PHASES } from "../../lib/monitor";
-import { breaksOf, rowsOf, type Break, type Row } from "../../lib/response-rows";
+import { breaksOf, pausedIn, rowsOf, type Break, type Row } from "../../lib/response-rows";
 import { Segmented } from "../ui/controls";
 
 export const CHART_HEIGHT = 240;
@@ -65,6 +65,9 @@ interface Props {
   paused?: boolean;
   /** The newest check, to the second. */
   lastCheckedAt?: string | null;
+  /** When it was paused. An API from before they were kept sends none. */
+  pauses?: PauseSpan[];
+  intervalSeconds?: number;
 }
 
 /**
@@ -77,7 +80,7 @@ interface Props {
  * The look is Bklit UI's "Aurora sweep" (components/charts): light rides the
  * edge as the chart reveals, and wakes again around the pointer.
  */
-export default function ResponseChart({ series, previous, range, stale = false, paused = false, lastCheckedAt }: Props) {
+export default function ResponseChart({ series, previous, range, stale = false, paused = false, lastCheckedAt, pauses, intervalSeconds = 300 }: Props) {
   // Light adds up on dark surfaces; on light ones it paints normally.
   const { resolvedTheme } = useTheme();
   const [view, setView] = useState<View>("total");
@@ -106,12 +109,17 @@ export default function ResponseChart({ series, previous, range, stale = false, 
     [series, previous, paused]
   );
   const bucketMs = BUCKET_MS[range];
-  const breaks = useMemo(() => breaksOf(rows, bucketMs, lastCheckedAt ? Date.parse(lastCheckedAt) : undefined), [rows, bucketMs, lastCheckedAt]);
-  const breakName = (own: Break) => (own.before === null && paused ? "Paused" : "Not checked");
+  const breaks = useMemo(
+    () =>
+      breaksOf(rows, bucketMs, lastCheckedAt ? Date.parse(lastCheckedAt) : undefined).map((own) => ({
+        ...own,
+        ...restOf(own, bucketMs, paused, pauses, intervalSeconds * 1000 + STEP_MS),
+      })),
+    [rows, bucketMs, lastCheckedAt, paused, pauses, intervalSeconds]
+  );
   const breakAt = (row: Row) => {
     const at = row.date.getTime();
-    const own = row.point ? undefined : breaks.find(({ after, before }) => (after === null || at > after) && (before === null || at < before));
-    return own && { name: breakName(own), when: whenOf(own, bucketMs) };
+    return row.point ? undefined : breaks.find(({ after, before }) => (after === null || at > after) && (before === null || at < before));
   };
   const compared = !stacked && rows.some((row) => row.previous !== null);
   const anyFailed = series.some((point) => point.down > 0);
@@ -164,7 +172,7 @@ export default function ResponseChart({ series, previous, range, stale = false, 
               style={{ aspectRatio: "auto", height: CHART_HEIGHT, touchAction: "pan-y" }}
             >
               <Grid horizontal numTicksRows={ROWS} />
-              <Breaks breaks={breaks} nameOf={breakName} />
+              <Breaks breaks={breaks} />
               {stacked
                 ? phases.map(({ key }) => (
                     <Area key={key} dataKey={key} fill={COLOR[key].fill} fillOpacity={0.8} fadeBottom={0} strokeWidth={1.5} showHighlight={false} connectNulls={false} />
@@ -230,7 +238,7 @@ export default function ResponseChart({ series, previous, range, stale = false, 
                 Failed checks
               </li>
             )}
-            {[...new Set(breaks.map(breakName))].map((name) => (
+            {[...new Set(breaks.map(({ name }) => name))].map((name) => (
               <li key={name} className="flex items-center gap-1.5">
                 <span className="size-2.5 rounded-[2px] text-muted-foreground/60 ring-1 ring-inset ring-current/40" style={{ background: "repeating-linear-gradient(135deg, currentColor 0 1px, transparent 1px 3px)" }} aria-hidden="true" />
                 {name}
@@ -249,12 +257,27 @@ function nearest(rows: Row[], at: number | null) {
   return rows.reduce((best, _, i) => (away(i) < away(best) ? i : best), 0);
 }
 
-/** What the tooltip says about one bucket. */
+/** What a stretch without checks is called, and when it was. A pause is named by its own times. */
+function restOf(own: Break, bucketMs: number, paused: boolean, pauses: PauseSpan[] | undefined, slackMs: number): Rest {
+  const lasts = paused && own.before === null;
+  const { how, spans } = pausedIn(own, pauses ?? [], slackMs);
+  if (how === "not") return { name: lasts ? "Paused" : "Not checked", when: whenOf(own, bucketMs) };
+  const start = spans[0]!.from;
+  const end = spans[spans.length - 1]!.to;
+  if (how === "whole") return { name: "Paused", when: end === Infinity ? whenOf(own, bucketMs) : fromTo(start, end) };
+  const when = spans.length > 1 ? `Paused ${spans.length} times` : end === Infinity ? `Paused since ${full.format(start)}` : `Paused ${fromTo(start, end)}`;
+  return { name: "Partly paused", when };
+}
+
 /** When a stretch without checks was; by the day where a bucket is hours long. */
 function whenOf({ after, before, from, to }: Break, bucketMs: number) {
   if (before === null) return `Last check ${full.format(from)}`;
   const exact = bucketMs <= DAY_MS / 24 ? full : date;
   if (after === null) return `Until ${exact.format(to)}`;
+  return fromTo(from, to, exact);
+}
+
+function fromTo(from: number, to: number, exact = full) {
   const [start, end] = [exact.format(from), exact.format(to)];
   if (start === end) return start;
   return `${start} to ${exact === full && date.format(from) === date.format(to) ? clock.format(to) : end}`;
@@ -265,6 +288,7 @@ interface Rest {
   when: string;
 }
 
+/** What the tooltip says about one bucket. */
 function Reading({ row, phases, coloured, before, rest }: { row: Row; phases: { key: PhaseKey; label: string }[]; coloured: boolean; before: string | null; rest?: Rest }) {
   const { point } = row;
   return (
@@ -351,7 +375,7 @@ function LoneBuckets({ stacked, phases }: { stacked: boolean; phases: { key: Pha
 }
 
 /** Where nothing was checked: a hatched band, named where the name fits. */
-function Breaks({ breaks, nameOf }: { breaks: Break[]; nameOf: (own: Break) => string }) {
+function Breaks({ breaks }: { breaks: (Break & Rest)[] }) {
   const hatch = useId();
   const { xScale, innerHeight } = useChartStable();
   return (
@@ -374,7 +398,7 @@ function Breaks({ breaks, nameOf }: { breaks: Break[]; nameOf: (own: Break) => s
             <rect x={left} y="0" width={width} height={innerHeight} rx={Math.min(6, width / 2)} fill={`url(#${hatch})`} />
             {width >= 92 && (
               <text x={left + width / 2} y="20" textAnchor="middle" fontSize="12" fill="var(--muted-foreground)" stroke="var(--background)" strokeWidth="5" strokeLinejoin="round" paintOrder="stroke">
-                {nameOf(own)}
+                {own.name}
               </text>
             )}
           </g>

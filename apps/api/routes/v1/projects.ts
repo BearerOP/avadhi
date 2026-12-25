@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { prismaClient } from "store/client";
+import { recordPauses } from "store/checks";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, projectFor } from "../../utils/access";
 import { invalidate } from "../../utils/cache";
@@ -52,11 +53,22 @@ projectsRouter.put(
   handle(async (req) => {
     const { project, team } = await projectFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
     const paused = readPaused(req.body);
-    const { count } = await prismaClient.project.updateMany({ where: { id: project.id, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? new Date() : null } });
-    // Even when it was paused already: the closing may have failed that time.
-    if (paused) await closeQuietly({ project_id: project.id });
-    // Resuming what runs must not touch its outage.
-    if (count > 0 && !paused) await prismaClient.website.updateMany({ where: { project_id: project.id, pausedAt: null }, data: { ...afresh(), queuedAt: null } });
+    if (paused) {
+      await prismaClient.project.updateMany({ where: { id: project.id, pausedAt: null }, data: { pausedAt: new Date() } });
+      // Even when it was paused already: the closing may have failed that time.
+      await closeQuietly({ project_id: project.id });
+    } else {
+      await prismaClient.$transaction(async (tx) => {
+        // Locked, so two at once do not both keep the same pause.
+        const resting = await tx.$queryRaw<unknown[]>`SELECT 1 FROM "Project" WHERE "id" = ${project.id} AND "pausedAt" IS NOT NULL FOR NO KEY UPDATE`;
+        // Resuming what runs must not touch its outage.
+        if (resting.length === 0) return;
+        const websites = await tx.website.findMany({ where: { project_id: project.id }, select: { id: true } });
+        await recordPauses(tx, websites.map(({ id }) => id), "project");
+        await tx.project.update({ where: { id: project.id }, data: { pausedAt: null }, select: { id: true } });
+        await tx.website.updateMany({ where: { project_id: project.id, pausedAt: null }, data: { ...afresh(), queuedAt: null } });
+      });
+    }
     invalidate(team.orgId);
   })
 );

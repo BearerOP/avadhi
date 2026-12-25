@@ -7,6 +7,7 @@ export type {
   Incident,
   MonitorType,
   OverallState,
+  PauseSpan,
   PhaseTimes,
   PreviousPoint,
   PublicIncident,

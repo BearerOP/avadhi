@@ -433,6 +433,7 @@ model Website {
   ticks       WebsiteTick[]
   incidents   Incident[]
   hours       HourlyStat[]
+  pauses      Pause[]
   statusPages StatusPageService[]
   project     Project?            @relation(fields: [project_id], references: [id], onDelete: Cascade)
   project_id  String?
@@ -449,6 +450,19 @@ enum MonitorType {
   STATUS
   TCP
   DNS
+}
+
+// A time one monitor was not checked, because it or its project was paused.
+// Written when it runs again: until then `pausedAt` of either says since when.
+// Two may overlap, one of the monitor and one of its project.
+model Pause {
+  id         String   @id @default(uuid())
+  website_id String
+  startedAt  DateTime
+  endedAt    DateTime
+  Website    Website  @relation(fields: [website_id], references: [id], onDelete: Cascade)
+
+  @@index([website_id, endedAt])
 }
 
 // One monitor's checks of one hour, added up. Kept for 90 days; the checks

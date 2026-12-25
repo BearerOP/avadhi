@@ -412,6 +412,23 @@ export function selectEvenlySpacedIndices(
   return bestIndices;
 }
 
+// Avadhi: rows on either side of a gap can put two labels on top of each other.
+const MIN_LABEL_GAP_PX = 64;
+
+/** Leaves out labels too near the one before; the first and last stay. */
+function spacedOut(ticks: AxisTick[]): AxisTick[] {
+  const last = ticks.at(-1);
+  const kept: AxisTick[] = [];
+  for (const tick of ticks) {
+    const near = (other: AxisTick | undefined) =>
+      other != null && Math.abs(other.x - tick.x) < MIN_LABEL_GAP_PX;
+    if (tick === last || kept.length === 0 || !(near(kept.at(-1)) || near(last))) {
+      kept.push(tick);
+    }
+  }
+  return kept;
+}
+
 function buildDataAlignedTicks({
   data,
   dateLabels,
@@ -461,7 +478,7 @@ function buildDataAlignedTicks({
     });
   }
 
-  return ticks;
+  return spacedOut(ticks);
 }
 
 function buildDomainTicks({
