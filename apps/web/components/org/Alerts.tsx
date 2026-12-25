@@ -14,6 +14,7 @@ import Dialog from "../ui/Dialog";
 import { BusyLabel, CopyButton, Field } from "../ui/controls";
 import { Select } from "../ui/Select";
 import { button } from "../ui/styles";
+import { MailWarning } from "./Usage";
 
 /** How a team is alerted: its levels, and channels besides email. */
 export default function Alerts() {
@@ -41,6 +42,7 @@ export default function Alerts() {
         )
       ) : (
         <>
+          <MailWarning />
           <section className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1 basis-64">

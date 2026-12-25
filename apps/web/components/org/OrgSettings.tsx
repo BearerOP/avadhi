@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Download } from "lucide-react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import { ApiError, api, send } from "../../lib/api";
@@ -16,6 +17,8 @@ import { SECTIONS, type Section } from "./sections";
 import Alerts from "./Alerts";
 import Members from "./Members";
 import Teams from "./Teams";
+import DeleteOrg from "./DeleteOrg";
+import Usage from "./Usage";
 
 export default function OrgSettings({ section }: { section: Section }) {
   const org = useOrg();
@@ -85,6 +88,7 @@ function General({ people }: { people: PeopleDto }) {
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   if (!org) return null;
   const name = typed ?? org.name;
 
@@ -119,6 +123,41 @@ function General({ people }: { people: PeopleDto }) {
         )}
       </form>
 
+      <Usage />
+
+      {org.canManage && (
+        <section className="mt-10 border-t border-border pt-6">
+          <h2 className="text-sm font-medium">Export</h2>
+          <p className="mt-1 text-sm text-muted-foreground text-pretty">One JSON file with the teams, monitors, 90 days of history, incidents and status pages. Passwords and channel addresses are left out.</p>
+          <button
+            type="button"
+            className={`${button.secondary} mt-3`}
+            disabled={exporting}
+            onClick={async () => {
+              setExporting(true);
+              try {
+                const file = await api<object>(`/org/${org.slug}/export`);
+                const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }));
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = `${org.slug}-${new Date().toISOString().slice(0, 10)}.json`;
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 10_000);
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
+              } finally {
+                setExporting(false);
+              }
+            }}
+          >
+            <Download />
+            <BusyLabel busy={exporting} working="Preparing…">
+              Download
+            </BusyLabel>
+          </button>
+        </section>
+      )}
+
       <section className="mt-10 border-t border-border pt-6">
         <h2 className="text-sm font-medium">Leave {org.name}</h2>
         <p className="mt-1 text-sm text-muted-foreground text-pretty">You lose access to its monitors and stop being alerted. What you added stays with its team.</p>
@@ -138,6 +177,7 @@ function General({ people }: { people: PeopleDto }) {
           router.replace("/dashboard");
         }}
       />
+      {people.canOwn && <DeleteOrg slug={org.slug} name={org.name} />}
     </div>
   );
 }
@@ -153,6 +193,7 @@ interface Entry {
 const WORDS: Record<string, string> = {
   "organization.created": "created the organization",
   "organization.renamed": "renamed the organization",
+  "organization.exported": "exported the organization",
   "member.role": "changed a role",
   "member.removed": "removed a member",
   "member.left": "left the organization",

@@ -41,6 +41,12 @@ export interface PeopleDto {
   }[];
 }
 
+export type UsageKey = "monitors" | "members" | "teams" | "statusPages" | "emails";
+export type UsageDto = Record<UsageKey, { used: number; limit: number }>;
+
+/** Shares of the day's emails: from the first on, only outages are still sent. */
+export const MAILS_LOW = 0.8;
+
 export const ORG_ROLES: { value: OrgRole; label: string; hint: string }[] = [
   { value: "MEMBER", label: "Member", hint: "Sees only the teams they are in." },
   { value: "ADMIN", label: "Admin", hint: "Manages every team, its people and settings." },
