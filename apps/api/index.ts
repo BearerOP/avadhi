@@ -6,7 +6,6 @@ import v1Router from "./routes/v1/index";
 import 'dotenv/config';
 import { warnCertificates } from "./utils/certificates";
 import { escalateDue } from "./utils/escalation";
-import { pings, tryPing } from "./utils/ping";
 
 declare global {
     namespace Express {
@@ -54,7 +53,6 @@ app.get("/health", (req, res) => {
     uptimeSeconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
     // Whether monitors can keep a password or header (SECRETS_KEY is set).
     secrets: canStoreSecrets(),
-    ping: pings(),
     message: "API server is running" 
   });
 });
@@ -83,8 +81,6 @@ setTimeout(certificates, 60_000);
 setInterval(certificates, 60 * 60_000);
 
 const port = process.env.PORT || 8000;
-
-tryPing();
 
 app.listen(port, () => {
   console.log(`🚀 API Server is running on http://localhost:${port}`);
