@@ -13,6 +13,7 @@ import ConfirmDialog from "../dashboard/ConfirmDialog";
 import { BusyLabel, Field } from "../ui/controls";
 import { button } from "../ui/styles";
 import { SECTIONS, type Section } from "./sections";
+import Alerts from "./Alerts";
 import Members from "./Members";
 import Teams from "./Teams";
 
@@ -48,6 +49,8 @@ export default function OrgSettings({ section }: { section: Section }) {
       <div className="mt-8">
         {section === "audit" ? (
           <Audit />
+        ) : section === "alerts" ? (
+          <Alerts />
         ) : people.data ? (
           section === "members" ? (
             <Members people={people.data} onChanged={() => people.mutate()} />
@@ -162,6 +165,9 @@ const WORDS: Record<string, string> = {
   "invitation.resent": "sent an invitation again",
   "invitation.revoked": "withdrew an invitation",
   "invitation.accepted": "accepted an invitation",
+  "alerts.changed": "changed who is alerted",
+  "channel.added": "added a channel",
+  "channel.removed": "removed a channel",
 };
 
 function Audit() {

@@ -1,5 +1,6 @@
 "use client";
 
+import { someNames, type LevelWho } from "../../lib/alerts";
 import { useId, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -286,7 +287,7 @@ function Form({ overview, settings, projectId }: { overview: Overview; settings?
           <Labelled label="Alert after">{(id) => <Select id={id} value={failures} onChange={setFailures} options={FAILURES} />}</Labelled>
           <Labelled label="Recovered after">{(id) => <Select id={id} value={successes} onChange={setSuccesses} options={SUCCESSES} />}</Labelled>
         </div>
-        <Told projectId={project} team={teams.find((entry) => entry.id === team)?.name} />
+        <Told projectId={project} teamId={team} />
       </Card>
 
       <section className="overflow-clip rounded-2xl border border-border bg-surface">
@@ -392,14 +393,11 @@ function Labelled({ label, error, className = "", children }: { label: string; e
 }
 
 /** Who hears about it first, so that is known before it is saved. */
-function Told({ projectId, team }: { projectId: string; team?: string }) {
-  const { data } = useApi<{ custom: boolean; steps: { afterMinutes: number; emails: string[] }[] }>(projectId ? `/project/${projectId}/escalation` : null);
-  let text = `The leads and responders of ${team ?? "the team"} are told by email.`;
-  if (projectId) {
-    const first = data?.steps[0]?.emails;
-    const more = (data?.steps.length ?? 1) - 1;
-    text = first ? `First told: ${first.slice(0, 3).join(", ")}${first.length > 3 ? ` and ${first.length - 3} more` : ""}${more > 0 ? `, then ${more} more ${more === 1 ? "level" : "levels"}` : ""}.` : "";
-  }
+function Told({ projectId, teamId }: { projectId: string; teamId: string }) {
+  const { data } = useApi<{ levels: LevelWho[] }>(projectId ? `/project/${projectId}/escalation` : teamId ? `/team/${teamId}/alerts` : null);
+  const first = data?.levels?.[0]?.who.map((who) => who.name);
+  const more = (data?.levels?.length ?? 1) - 1;
+  const text = first?.length ? `First told: ${someNames(first)}${more > 0 ? `, then ${more} more ${more === 1 ? "level" : "levels"}` : ""}.` : "";
   return <p className="mt-4 min-h-5 border-t border-border pt-4 text-sm text-muted-foreground text-pretty [overflow-wrap:anywhere]">{text}</p>;
 }
 

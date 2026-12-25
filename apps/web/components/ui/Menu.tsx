@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePopover } from "./use-popover";
 
 export interface MenuItem {
+  /** Needed only when two items can have the same label. */
+  key?: string;
   label: string;
   icon?: React.ReactNode;
   /** Shown at the end of the row, such as a role or a check mark. */
@@ -47,7 +49,7 @@ export default function Menu({ label, items, align = "start", className = "", ch
             );
             const tone = item.danger ? "text-red-600 dark:text-red-400" : "text-foreground";
             return (
-              <div key={item.label} role="none" className={item.separated ? "mt-1 border-t border-border pt-1" : ""}>
+              <div key={item.key ?? item.label} role="none" className={item.separated ? "mt-1 border-t border-border pt-1" : ""}>
                 {item.href ? (
                   <Link data-item role="menuitem" href={item.href} aria-current={item.current ? "true" : undefined} onClick={hide} className={`${ROW} ${tone}`}>
                     {inner}

@@ -1,6 +1,7 @@
 export const SECTIONS = [
   { key: "members", label: "Members" },
   { key: "teams", label: "Teams" },
+  { key: "alerts", label: "Alerts" },
   { key: "general", label: "General" },
   { key: "audit", label: "Audit log" },
 ] as const;

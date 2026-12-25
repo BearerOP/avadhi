@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { toast } from "sonner";
-import { ArrowLeft, Bell, Download, ExternalLink, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Bell, BellRing, Download, ExternalLink, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useApi, useNow, useOverview, useServiceDetail } from "../../lib/use-data";
 import { useOrgPath } from "../../lib/org";
 import EscalationDialog from "./EscalationDialog";
+import TestAlert from "../alerts/TestAlert";
+import type { LevelWho } from "../../lib/alerts";
 import { send } from "../../lib/api";
 import { formatDateTime, formatDuration, formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { RANGE_KEYS, type CheckRow, type Incident, type RangeKey } from "../../lib/types";
@@ -40,6 +42,7 @@ export default function ServiceView({ id }: { id: string }) {
   const path = useOrgPath();
   const [deleting, setDeleting] = useState(false);
   const [alerts, setAlerts] = useState(false);
+  const [testing, setTesting] = useState(false);
   // The stored incident: who has been told so far, and whether someone is on it.
   const alerting = useApi<OpenIncident>(`/website/${id}/incident`, { refreshInterval: 30_000 });
   const [allChecks, setAllChecks] = useState(false);
@@ -131,6 +134,11 @@ export default function ServiceView({ id }: { id: string }) {
               <Bell />
             </IconButton>
           )}
+          {canOperate && alerting.data?.who && (
+            <IconButton label="Send a test alert" onClick={() => setTesting(true)}>
+              <BellRing />
+            </IconButton>
+          )}
           {canOperate && (
             <>
               {service.paused?.by !== "project" && (
@@ -191,9 +199,13 @@ export default function ServiceView({ id }: { id: string }) {
             <span className="font-medium text-foreground">
               Level {Math.max(1, alerting.data.open.level)} of {Math.max(alerting.data.levels, alerting.data.open.level)}
             </span>
-            {` · ${alerting.data.open.notified} ${alerting.data.open.notified === 1 ? "address" : "addresses"} told`}
-            {alerting.data.open.acknowledgedAt && now ? ` · acknowledged ${timeAgo(alerting.data.open.acknowledgedAt, now)}` : ""}
+            {` · ${alerting.data.open.notified} told`}
+            {alerting.data.open.acknowledgedAt ? ` · ${alerting.data.open.acknowledgedBy ?? "someone"} is on it` : ""}
           </p>
+          <div className="flex gap-2">
+          <Link href={path(`/incidents/${alerting.data.open.id}`)} className={`${button.ghost} h-8 px-3`}>
+            View incident
+          </Link>
           {canOperate && !alerting.data.open.acknowledgedAt && (
             <button
               type="button"
@@ -211,6 +223,7 @@ export default function ServiceView({ id }: { id: string }) {
               Acknowledge
             </button>
           )}
+          </div>
         </div>
       )}
 
@@ -253,7 +266,7 @@ export default function ServiceView({ id }: { id: string }) {
         ) : (
           <ul className="divide-y divide-border">
             {incidents.map((incident) => (
-              <IncidentRow key={incident.startedAt} incident={incident} now={now} />
+              <IncidentRow key={incident.id} incident={incident} now={now} />
             ))}
           </ul>
         )}
@@ -305,6 +318,7 @@ export default function ServiceView({ id }: { id: string }) {
       </Section>
 
       <EscalationDialog projectId={alerts ? service.projectId : null} onClose={() => setAlerts(false)} />
+      {alerting.data?.who && <TestAlert open={testing} onClose={() => setTesting(false)} monitor={service} levels={alerting.data.who} />}
       <ConfirmDialog
         open={deleting}
         onClose={() => setDeleting(false)}
@@ -366,7 +380,8 @@ function Figure({ label, value, small = false }: { label: string; value: string;
 
 interface OpenIncident {
   levels: number;
-  open: { id: string; startedAt: string; acknowledgedAt: string | null; level: number; notified: number } | null;
+  who: LevelWho[];
+  open: { id: string; startedAt: string; acknowledgedAt: string | null; acknowledgedBy: string | null; level: number; notified: number } | null;
 }
 
 function IconButton({ label, children, ...props }: { label: string; children: React.ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
@@ -384,10 +399,12 @@ function IconButton({ label, children, ...props }: { label: string; children: Re
 }
 
 function IncidentRow({ incident, now }: { incident: Incident; now: number }) {
+  const path = useOrgPath();
   const started = new Date(incident.startedAt).getTime();
   const ended = incident.resolvedAt ? new Date(incident.resolvedAt).getTime() : null;
   return (
-    <li className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3 first:pt-0 last:pb-0">
+    <li>
+      <Link href={path(`/incidents/${incident.id}`)} className="-mx-3 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 rounded-lg px-3 py-3 outline-none transition-colors duration-150 hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-brand/50">
       <div className="min-w-0">
         <p className="flex items-center gap-2 text-sm font-medium text-foreground">
           <StatusDot state={ended ? "pending" : "down"} />
@@ -404,6 +421,7 @@ function IncidentRow({ incident, now }: { incident: Incident; now: number }) {
       <p className="pl-4 font-mono text-sm text-foreground">
         {ended ? formatDuration(ended - started) : now ? formatDuration(now - started) : ""}
       </p>
+      </Link>
     </li>
   );
 }
