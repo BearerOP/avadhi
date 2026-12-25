@@ -28,6 +28,7 @@ model User {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
   websites      Website[]
+  projects      Project[]
   statusPages   StatusPage[]
   accounts      Account[]
   sessions      Session[]
@@ -68,16 +69,38 @@ model VerificationToken {
   @@unique([identifier, token])
 }
 
+// What a set of services belongs to: one product or site, with its website,
+// API and whatever else it runs on. Every service is in exactly one project;
+// a project is never left empty.
+model Project {
+  id        String   @id @default(uuid())
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  websites  Website[]
+  user      User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  user_id   String
+
+  @@index([user_id])
+}
+
+// One monitored address (a "service" in the product).
 model Website {
   id        String   @id @default(uuid())
   name      String
-  url       String   @unique
+  url       String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   ticks WebsiteTick[]
   statusPages StatusPageService[]
   user User? @relation(fields: [user_id], references: [id], onDelete: Cascade)
   user_id String?
+  project Project? @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  project_id String?
+
+  // An address is monitored once per owner; two owners may watch the same one.
+  @@unique([user_id, url])
+  @@index([project_id])
 }
 
 // A public page (and embeddable widget) that shows the state of the services

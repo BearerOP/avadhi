@@ -29,6 +29,8 @@ export interface DayBucket {
 
 export interface ServiceSummary {
   id: string;
+  /** The project this service belongs to. */
+  projectId: string | null;
   name: string;
   url: string;
   createdAt: string;
@@ -111,6 +113,8 @@ export type OverallState = "operational" | "partial" | "major" | "pending";
 
 export interface PublicService {
   name: string;
+  /** The project's name, when several of its services are on the page. */
+  group?: string | null;
   status: ServiceState;
   lastCheckedAt: string | null;
   uptime90: number | null;
@@ -136,6 +140,7 @@ export interface PublicStatusPage {
 
 interface WebsiteRow {
   id: string;
+  project_id?: string | null;
   name: string;
   url: string;
   createdAt: Date;
@@ -347,6 +352,7 @@ async function summarize(
 
     return {
       id: website.id,
+      projectId: website.project_id ?? null,
       name: website.name,
       url: website.url,
       createdAt: website.createdAt.toISOString(),
@@ -464,7 +470,11 @@ export async function getPublicStatusPage(
     include: {
       services: {
         orderBy: [{ position: "asc" }, { createdAt: "asc" }],
-        include: { Website: { select: { id: true, name: true, url: true, createdAt: true } } },
+        include: {
+          Website: {
+            select: { id: true, name: true, url: true, createdAt: true, project_id: true, project: { select: { name: true } } },
+          },
+        },
       },
     },
   });
@@ -478,8 +488,35 @@ export async function getPublicStatusPage(
     page.services.map((entry) => [entry.website_id, entry.label?.trim() || entry.Website.name])
   );
 
-  const services: PublicService[] = summaries.map((summary) => ({
+  // A project is named on the page only when it has several services there,
+  // and its services are kept together, in the place of its first one.
+  const listed = new Map<string, number>();
+  for (const { Website } of page.services) {
+    if (Website.project_id) listed.set(Website.project_id, (listed.get(Website.project_id) ?? 0) + 1);
+  }
+  const groupOf = new Map(
+    page.services.map(({ Website }) => [
+      Website.id,
+      Website.project_id && (listed.get(Website.project_id) ?? 0) > 1 ? (Website.project?.name ?? null) : null,
+    ])
+  );
+  const firstSeen = new Map<string, number>();
+  summaries.forEach((summary, index) => {
+    const key = groupOf.get(summary.id) ? (summary.projectId as string) : summary.id;
+    if (!firstSeen.has(key)) firstSeen.set(key, index);
+  });
+  const placed = summaries
+    .map((summary, index) => ({
+      summary,
+      index,
+      at: firstSeen.get(groupOf.get(summary.id) ? (summary.projectId as string) : summary.id) ?? index,
+    }))
+    .sort((a, b) => a.at - b.at || a.index - b.index)
+    .map((entry) => entry.summary);
+
+  const services: PublicService[] = placed.map((summary) => ({
     name: publicName.get(summary.id) ?? summary.name,
+    group: groupOf.get(summary.id) ?? null,
     status: summary.status,
     lastCheckedAt: summary.lastCheckedAt,
     uptime90: summary.uptime.d90,
