@@ -57,10 +57,17 @@ app.use(session({
 }));
 
 // Health check endpoint
+// When this process started. A free Render service that was put to sleep is
+// started afresh by the next request, so a start time many hours back is the
+// proof that the keep-awake request in server.ts is doing its job.
+const startedAt = new Date();
+
 app.get("/health", (req, res) => {
   res.json({ 
     status: "healthy", 
     timestamp: new Date().toISOString(),
+    startedAt: startedAt.toISOString(),
+    uptimeSeconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
     message: "API server is running" 
   });
 });
