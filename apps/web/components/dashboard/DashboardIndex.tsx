@@ -3,22 +3,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useOverview } from "../../lib/use-data";
+import { useOrgPath } from "../../lib/org";
 import { groupByProject } from "../../lib/types";
 import RulerNav from "./RulerNav";
 
 const DOT = { up: "bg-up", down: "bg-down", pending: "bg-muted-foreground/50" } as const;
 
-/** Every service, on the left edge: the open one is the long tick. */
+/** Every monitor, on the left edge: the open one is the long tick. */
 export function ServiceIndex({ currentId }: { currentId?: string }) {
   const { data } = useOverview();
   const router = useRouter();
+  const path = useOrgPath();
   const services = data?.services ?? [];
   if (services.length < 2) return null;
 
   return (
     <RulerNav
       side="left"
-      title="Services"
+      title="Monitors"
       pinKey="avadhi:index-pinned"
       items={groupByProject(data!).flatMap((group) =>
         group.services.map((service) => ({ service, name: group.single ? service.name : `${group.project.name} · ${service.name}` }))
@@ -27,7 +29,7 @@ export function ServiceIndex({ currentId }: { currentId?: string }) {
         name,
         current: service.id === currentId,
         dot: DOT[service.status],
-        onSelect: () => router.push(`/dashboard/${service.id}`),
+        onSelect: () => router.push(path(`/m/${service.id}`)),
       }))}
     />
   );

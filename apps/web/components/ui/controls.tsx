@@ -121,3 +121,13 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
     </button>
   );
 }
+
+/** A button's label and its "working" form in one cell, so the button keeps its width. */
+export function BusyLabel({ busy, children, working }: { busy: boolean; children: React.ReactNode; working: string }) {
+  return (
+    <span className="grid place-items-center">
+      <span className={`col-start-1 row-start-1 inline-flex items-center gap-1.5 ${busy ? "invisible" : ""}`}>{children}</span>
+      <span className={`col-start-1 row-start-1 ${busy ? "" : "invisible"}`}>{working}</span>
+    </span>
+  );
+}

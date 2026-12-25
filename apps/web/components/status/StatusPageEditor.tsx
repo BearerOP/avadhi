@@ -8,10 +8,11 @@ import { useOverview, useStatusPages } from "../../lib/use-data";
 import type { ServiceSummary, StatusPageDto, ProjectDto } from "../../lib/types";
 import { CopyButton, Field, Segmented } from "../ui/controls";
 import { button, inputClass } from "../ui/styles";
+import { Select } from "../ui/Select";
 import { StatusDot } from "../uptime/Status";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 
-const MAX_PAGES = 5;
+const MAX_PAGES = 10;
 const PRODUCTION_ORIGIN = "https://avadhi.bearerop.in";
 
 const slugify = (text: string) =>
@@ -39,15 +40,17 @@ export default function StatusPageEditor() {
   const list = pages.data;
   const services = overview.data?.services;
   const current = list?.find((page) => page.id === selected) ?? (selected === "new" ? undefined : list?.[0]);
-  const creating = selected === "new" || (list !== undefined && list.length === 0);
+  const teams = overview.data?.teams.filter((team) => team.canOperate) ?? [];
+  const mayChange = (teamId?: string) => (teamId ? teams.some((team) => team.id === teamId) : teams.length > 0);
+  const creating = teams.length > 0 && (selected === "new" || (list !== undefined && list.length === 0));
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-8 sm:px-6 sm:pt-10">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Status page</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Status pages</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            A public page, a widget for your own site and a badge, all showing the services you choose.
+            A public page, a widget for your own site and a badge, all showing the monitors you choose.
           </p>
         </div>
         {list && list.length > 0 && (
@@ -60,7 +63,7 @@ export default function StatusPageEditor() {
                 onChange={setSelected}
               />
             )}
-            {list.length < MAX_PAGES && !creating && (
+            {list.length < MAX_PAGES && !creating && mayChange() && (
               <button type="button" className={button.secondary} onClick={() => setSelected("new")}>
                 <Plus />
                 New page
@@ -91,11 +94,19 @@ export default function StatusPageEditor() {
             <div className="h-96 rounded-2xl bg-foreground/[0.05]" />
           </div>
         )
+      ) : !creating && !current ? (
+        <p className="mt-8 rounded-2xl border border-dashed border-border px-6 py-14 text-center text-sm text-muted-foreground">Your teams have no status page yet.</p>
+      ) : !creating && current && !mayChange(current.teamId) ? (
+        // Someone who may only look still gets the link and the snippets.
+        <div className="mt-8 max-w-xl">
+          <SharePanel page={current} version={0} />
+        </div>
       ) : (
         <Editor
           // A different page, or the empty form, starts from a clean state.
           key={creating ? "new" : current?.id}
           page={creating ? undefined : current}
+          teams={creating ? teams : []}
           services={services}
           projects={overview.data?.projects ?? []}
           canCancel={creating && list.length > 0}
@@ -112,6 +123,8 @@ export default function StatusPageEditor() {
 
 interface EditorProps {
   page?: StatusPageDto;
+  /** The teams a new page can belong to. */
+  teams: { id: string; name: string }[];
   services: ServiceSummary[];
   projects: ProjectDto[];
   canCancel: boolean;
@@ -119,7 +132,13 @@ interface EditorProps {
   onSaved: (page: StatusPageDto | null) => void;
 }
 
-function Editor({ page, services, projects, canCancel, onCancel, onSaved }: EditorProps) {
+function Editor({ page, teams, services: everything, projects, canCancel, onCancel, onSaved }: EditorProps) {
+  const [team, setTeam] = useState(page?.teamId ?? teams[0]?.id ?? "");
+  // A page shows only what its own team owns.
+  const services = useMemo(() => {
+    const owned = new Set(projects.filter((project) => project.teamId === team).map((project) => project.id));
+    return everything.filter((service) => service.projectId && owned.has(service.projectId));
+  }, [everything, projects, team]);
   const [title, setTitle] = useState(page?.title ?? "");
   const [slug, setSlug] = useState(page?.slug ?? "");
   const [slugTouched, setSlugTouched] = useState(Boolean(page));
@@ -177,7 +196,7 @@ function Editor({ page, services, projects, canCancel, onCancel, onSaved }: Edit
     try {
       const saved = page
         ? await send<StatusPageDto>("PATCH", `/status-page/${page.id}`, body)
-        : await send<StatusPageDto>("POST", "/status-page", body);
+        : await send<StatusPageDto>("POST", "/status-page", { ...body, teamId: team });
       // The public copies are cached; ask for fresh ones (the old address too,
       // if it changed). If this fails they still refresh within a minute.
       await fetch("/api/status/revalidate", {
@@ -200,8 +219,16 @@ function Editor({ page, services, projects, canCancel, onCancel, onSaved }: Edit
   };
 
   return (
-    <div className="mt-8 grid items-start gap-x-12 gap-y-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="mt-8 grid items-start gap-x-12 gap-y-12 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <form onSubmit={save} noValidate>
+        {teams.length > 1 && (
+          <div className="mb-4">
+            <label htmlFor="status-team" className="mb-1.5 block text-sm font-medium">
+              Team
+            </label>
+            <Select id="status-team" value={team} onChange={setTeam} options={teams.map((entry) => ({ value: entry.id, label: entry.name }))} />
+          </div>
+        )}
         <Field
           label="Title"
           placeholder="Acme status"
@@ -255,14 +282,14 @@ function Editor({ page, services, projects, canCancel, onCancel, onSaved }: Edit
         </div>
 
         <fieldset className="mt-3">
-          <legend className="text-sm font-medium">Services on this page</legend>
+          <legend className="text-sm font-medium">Monitors on this page</legend>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Shown in this order. A public name replaces the service's own name; addresses are never shown.
+            Shown in this order. A public name replaces the monitor's own name; addresses are never shown.
           </p>
 
           {services.length === 0 ? (
             <p className="mt-3 rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-              Add a service first, then choose it here.
+              Add a monitor first, then choose it here.
             </p>
           ) : (
             <ul className="mt-3 divide-y divide-border rounded-xl border border-border">
@@ -391,7 +418,7 @@ function Editor({ page, services, projects, canCancel, onCancel, onSaved }: Edit
           open={deleting}
           onClose={() => setDeleting(false)}
           title={`Delete “${page.title}”?`}
-          body="The public page, the widget and the badge stop working wherever they are used. Your services and their history are kept."
+          body="The public page, the widget and the badge stop working wherever they are used. Your monitors and their history are kept."
           action="Delete page"
           onConfirm={async () => {
             await send("DELETE", `/status-page/${page.id}`);
@@ -500,7 +527,7 @@ function SharePanel({ page, version }: { page: StatusPageDto; version: number })
       </div>
       <p className="mt-1.5 min-h-10 text-xs text-muted-foreground">
         {snippet === "widget" && "Paste where the widget should appear. It sizes itself to its content and stays up to date."}
-        {snippet === "iframe" && "For builders that do not allow scripts. Set the height to suit the number of services."}
+        {snippet === "iframe" && "For builders that do not allow scripts. Set the height to suit the number of monitors."}
         {snippet === "badge" && "A small image for a README or a footer, linked to the status page."}
       </p>
 

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { signOut } from "next-auth/react";
 import { LogOut } from "lucide-react";
+import Avatar from "../ui/Avatar";
 import { clearSavedData } from "../../lib/data-cache";
 
 interface Props {
@@ -11,18 +12,8 @@ interface Props {
   image?: string | null;
 }
 
-const initials = (name?: string | null, email?: string | null) => {
-  const words = (name ?? "").trim().split(/\s+/).filter(Boolean);
-  const letters =
-    words.length > 1
-      ? [words[0], words[words.length - 1]].map((word) => Array.from(word ?? "")[0] ?? "")
-      : [Array.from(words[0] ?? email ?? "?")[0] ?? "?"];
-  return letters.join("").toUpperCase();
-};
-
 export default function UserMenu({ name, email, image }: Props) {
   const [open, setOpen] = useState(false);
-  const [brokenImage, setBrokenImage] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -49,20 +40,9 @@ export default function UserMenu({ name, email, image }: Props) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Account"
-        className="grid size-8 place-items-center overflow-hidden rounded-full bg-teal-600 text-xs font-semibold text-white outline-none ring-offset-2 ring-offset-[var(--page)] transition-[scale,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-brand/60 active:scale-95"
+        className="relative rounded-full outline-none ring-offset-2 ring-offset-[var(--page)] transition-[scale,box-shadow] duration-150 after:absolute after:-inset-1 focus-visible:ring-2 focus-visible:ring-brand/60 active:scale-95"
       >
-        {image && !brokenImage ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={image}
-            alt=""
-            referrerPolicy="no-referrer"
-            onError={() => setBrokenImage(true)}
-            className="size-full object-cover"
-          />
-        ) : (
-          initials(name, email)
-        )}
+        <Avatar name={name} email={email} image={image} />
       </button>
 
       <div

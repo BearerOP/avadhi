@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import "../globals.css";
 import NextTopLoader from "nextjs-toploader";
-import { Toaster } from "sonner";
 import React from "react";
 import { AuthProvider } from "../../contexts/AuthContext";
 import { ThemeProvider } from "../../providers/themeProvider";
 import { SignInProvider } from "../../providers/sign-in";
 import Navbar from "../../components/layout/Navbar";
+import Toasts from "../../components/ui/Toasts";
 import Footer from "../../components/layout/Footer";
 import { fontClasses } from "../../lib/fonts";
 
@@ -55,7 +55,7 @@ export default function SiteLayout({ children }: { children: React.ReactNode }):
                 <div className="flex flex-1 flex-col">{children}</div>
                 <Footer />
               </div>
-              <Toaster position="bottom-center" />
+              <Toasts />
             </SignInProvider>
           </ThemeProvider>
         </AuthProvider>

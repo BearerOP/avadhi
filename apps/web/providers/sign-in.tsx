@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { toast } from "sonner";
 import SignInModal from "../components/layout/SignInModal";
 
-const SignInContext = createContext<{ openSignIn: () => void }>({ openSignIn: () => {} });
+const SignInContext = createContext<{ openSignIn: (returnTo?: string) => void }>({ openSignIn: () => {} });
 
 export const useSignIn = () => useContext(SignInContext);
 
@@ -17,7 +17,12 @@ const ERRORS: Record<string, string> = {
 
 export function SignInProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
-  const openSignIn = useCallback(() => setOpen(true), []);
+  // Where the visitor lands after signing in. Only ever a path of this site.
+  const [returnTo, setReturnTo] = useState("/dashboard");
+  const openSignIn = useCallback((path?: string) => {
+    setReturnTo(path?.startsWith("/") && !path.startsWith("//") ? path : "/dashboard");
+    setOpen(true);
+  }, []);
   const value = useMemo(() => ({ openSignIn }), [openSignIn]);
 
   // The site's own sign-in "page" is the home page with this dialog, so a
@@ -41,7 +46,7 @@ export function SignInProvider({ children }: { children: React.ReactNode }) {
   return (
     <SignInContext.Provider value={value}>
       {children}
-      <SignInModal isOpen={open} onClose={() => setOpen(false)} />
+      <SignInModal isOpen={open} onClose={() => setOpen(false)} returnTo={returnTo} />
     </SignInContext.Provider>
   );
 }

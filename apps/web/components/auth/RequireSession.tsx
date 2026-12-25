@@ -17,8 +17,9 @@ export default function RequireSession({ children }: { children: React.ReactNode
 
   useEffect(() => {
     if (status !== "unauthenticated") return;
+    const wanted = window.location.pathname;
     router.replace("/");
-    openSignIn();
+    openSignIn(wanted);
   }, [status, router, openSignIn]);
 
   if (status === "unauthenticated") return null;

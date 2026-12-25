@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
+import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR, { type SWRConfiguration } from "swr";
 import { api } from "./api";
 import { clearSavedData, readEntry, rememberUser, rememberedUser, writeEntry } from "./data-cache";
-import type { Overview, RangeKey, ServiceDetail, StatusPageDto } from "./types";
+import type { Overview, RangeKey, MonitorDetail, StatusPageDto } from "./types";
 
 const noop = () => () => {};
 
@@ -57,13 +58,24 @@ export function useApi<T>(path: string | null, config: SWRConfiguration<T> = {})
 }
 
 // Checks run every five minutes, so a minute between refreshes is plenty.
-export const useOverview = () =>
-  useApi<Overview>("/website/overview", { refreshInterval: 60_000 });
+// The lists are those of the organization in the address.
+const useOrgQuery = () => {
+  const org = useParams<{ org?: string }>()?.org;
+  return typeof org === "string" ? `?org=${encodeURIComponent(org)}` : null;
+};
+
+export function useOverview() {
+  const query = useOrgQuery();
+  return useApi<Overview>(query && `/website/overview${query}`, { refreshInterval: 60_000 });
+}
 
 export const useServiceDetail = (id: string, range: RangeKey) =>
-  useApi<ServiceDetail>(`/website/${id}/summary?range=${range}`, { refreshInterval: 60_000 });
+  useApi<MonitorDetail>(`/website/${id}/summary?range=${range}`, { refreshInterval: 60_000 });
 
-export const useStatusPages = () => useApi<StatusPageDto[]>("/status-page");
+export function useStatusPages() {
+  const query = useOrgQuery();
+  return useApi<StatusPageDto[]>(query && `/status-page${query}`);
+}
 
 /** The current time, refreshed so "3 min ago" keeps counting. 0 until mounted. */
 export function useNow(everyMs = 30_000) {

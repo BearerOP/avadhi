@@ -202,6 +202,23 @@ dialog.av-dialog[open]::backdrop {
   transform-origin: bottom center;
 }
 
+/* A menu wider than its button grows from the corner they share. */
+.av-select[data-align="start"] {
+  transform-origin: top left;
+}
+
+.av-select[data-align="end"] {
+  transform-origin: top right;
+}
+
+.av-select[data-side="top"][data-align="start"] {
+  transform-origin: bottom left;
+}
+
+.av-select[data-side="top"][data-align="end"] {
+  transform-origin: bottom right;
+}
+
 .av-select:popover-open {
   opacity: 1;
   transform: none;
@@ -218,5 +235,12 @@ dialog.av-dialog[open]::backdrop {
   .av-select {
     transform: none;
     transition: opacity 120ms linear, overlay 120ms allow-discrete, display 120ms allow-discrete;
+  }
+}
+
+/* The phone's tab bar covers the end of the page; the footer makes room. */
+@media (width < 48rem) {
+  body:has([data-tab-bar]) footer {
+    padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
   }
 }

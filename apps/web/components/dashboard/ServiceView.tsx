@@ -7,6 +7,7 @@ import { useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { ArrowLeft, Bell, Download, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useApi, useNow, useOverview, useServiceDetail } from "../../lib/use-data";
+import { useOrgPath } from "../../lib/org";
 import EscalationDialog from "./EscalationDialog";
 import { send } from "../../lib/api";
 import { formatDateTime, formatDuration, formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
@@ -36,6 +37,7 @@ export default function ServiceView({ id }: { id: string }) {
   const { mutate: mutateAll } = useSWRConfig();
   const router = useRouter();
   const now = useNow();
+  const path = useOrgPath();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [alerts, setAlerts] = useState(false);
@@ -53,9 +55,9 @@ export default function ServiceView({ id }: { id: string }) {
       return (
         <Shell id={id}>
           <div className="py-24 text-center">
-            <p className="text-base font-medium">{missing ? "This service does not exist" : "The service could not be loaded"}</p>
+            <p className="text-base font-medium">{missing ? "This monitor does not exist" : "The monitor could not be loaded"}</p>
             <p className="mt-1 text-sm text-muted-foreground">
-              {missing ? "It may have been deleted, or it belongs to another account." : error.message}
+              {missing ? "It may have been deleted, or it belongs to a team you are not in." : error.message}
             </p>
             {!missing && (
               <button type="button" className={`${button.secondary} mt-5`} onClick={() => mutate()}>
@@ -73,7 +75,7 @@ export default function ServiceView({ id }: { id: string }) {
     );
   }
 
-  const { service, stats, incidents, checks, series } = data;
+  const { service, stats, incidents, checks, series, canOperate } = data;
   // While another range loads, the previous one is still on screen.
   const stale = data.range !== range;
   const ongoing = incidents.find((incident) => incident.resolvedAt === null);
@@ -122,17 +124,21 @@ export default function ServiceView({ id }: { id: string }) {
           <IconButton label="Download the recent checks as CSV" onClick={() => downloadCsv(service.name, checks)} disabled={!checks.length}>
             <Download />
           </IconButton>
-          {service.projectId && (
+          {service.projectId && canOperate && (
             <IconButton label="Alerts and escalation" onClick={() => setAlerts(true)}>
               <Bell />
             </IconButton>
           )}
-          <IconButton label="Edit" onClick={() => setEditing(true)}>
-            <Pencil />
-          </IconButton>
-          <IconButton label="Delete" onClick={() => setDeleting(true)}>
-            <Trash2 />
-          </IconButton>
+          {canOperate && (
+            <>
+              <IconButton label="Edit" onClick={() => setEditing(true)}>
+                <Pencil />
+              </IconButton>
+              <IconButton label="Delete" onClick={() => setDeleting(true)}>
+                <Trash2 />
+              </IconButton>
+            </>
+          )}
         </div>
       </div>
 
@@ -152,7 +158,7 @@ export default function ServiceView({ id }: { id: string }) {
         )}
         {service.status === "up" && ` · answered ${service.lastStatusCode} in ${formatMs(service.lastResponseMs)}`}
         {service.status === "pending"
-          ? ". The first check runs within five minutes of adding a service."
+          ? ". The first check runs within five minutes of adding a monitor."
           : now
             ? ` · checked ${timeAgo(service.lastCheckedAt, now)}`
             : ""}
@@ -167,7 +173,7 @@ export default function ServiceView({ id }: { id: string }) {
             {` · ${alerting.data.open.notified} ${alerting.data.open.notified === 1 ? "address" : "addresses"} told`}
             {alerting.data.open.acknowledgedAt && now ? ` · acknowledged ${timeAgo(alerting.data.open.acknowledgedAt, now)}` : ""}
           </p>
-          {!alerting.data.open.acknowledgedAt && (
+          {canOperate && !alerting.data.open.acknowledgedAt && (
             <button
               type="button"
               className={`${button.secondary} h-8 px-3.5`}
@@ -289,11 +295,11 @@ export default function ServiceView({ id }: { id: string }) {
         onClose={() => setDeleting(false)}
         title={`Delete ${service.name}?`}
         body="Its checks and history are removed, and it disappears from any status page that lists it. This cannot be undone."
-        action="Delete service"
+        action="Delete monitor"
         onConfirm={async () => {
           await send("DELETE", `/website/${service.id}`);
-          toast.success("Service deleted");
-          router.replace("/dashboard");
+          toast.success("Monitor deleted");
+          router.replace(path());
           refreshLists();
         }}
       />
@@ -302,14 +308,15 @@ export default function ServiceView({ id }: { id: string }) {
 }
 
 function Shell({ id, children }: { id: string; children: React.ReactNode }) {
+  const path = useOrgPath();
   return (
     <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-6 sm:px-6 sm:pt-8">
       <Link
-        href="/dashboard"
+        href={path()}
         className="-ml-1 mb-5 inline-flex items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50"
       >
         <ArrowLeft className="size-4" />
-        Services
+        Monitors
       </Link>
       {children}
       <ServiceIndex currentId={id} />

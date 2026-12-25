@@ -101,7 +101,7 @@ export default function Landing() {
                 <ChevronRight />
               </Link>
             ) : (
-              <button type="button" onClick={openSignIn} className={`${button.primary} h-11 px-6 text-[15px]`}>
+              <button type="button" onClick={() => openSignIn()} className={`${button.primary} h-11 px-6 text-[15px]`}>
                 Start monitoring
                 <ChevronRight />
               </button>

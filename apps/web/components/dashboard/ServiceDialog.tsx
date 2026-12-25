@@ -29,7 +29,7 @@ export default function ServiceDialog({ open, onClose, onSaved, service, project
     <Dialog
       open={open}
       onClose={onClose}
-      title={service ? "Edit service" : "Add a service"}
+      title={service ? "Edit monitor" : "Add a monitor"}
       description={
         service ? undefined : "Avadhi requests the address every five minutes and records whether it answered, and how fast."
       }
@@ -40,7 +40,11 @@ export default function ServiceDialog({ open, onClose, onSaved, service, project
 }
 
 function ServiceForm({ onClose, onSaved, service, projectId }: Omit<Props, "open">) {
-  const projects = useOverview().data?.projects ?? [];
+  const overview = useOverview().data;
+  const teams = overview?.teams.filter((team) => team.canOperate) ?? [];
+  const projects = overview?.projects.filter((entry) => teams.some((team) => team.id === entry.teamId)) ?? [];
+  const [team, setTeam] = useState("");
+  const teamId = team || teams[0]?.id;
   const [name, setName] = useState(service?.name ?? "");
   const [url, setUrl] = useState(service?.url ?? "");
   const [project, setProject] = useState(service?.projectId ?? projectId ?? NEW);
@@ -58,9 +62,9 @@ function ServiceForm({ onClose, onSaved, service, projectId }: Omit<Props, "open
         const moved = project !== NEW && project !== service.projectId;
         await send("PATCH", `/website/${service.id}`, moved ? { name, url, projectId: project } : { name, url });
       } else {
-        await send("POST", "/website", project === NEW ? { name, url, projectName: projectName.trim() } : { name, url, projectId: project });
+        await send("POST", "/website", project === NEW ? { name, url, projectName: projectName.trim(), teamId } : { name, url, projectId: project });
       }
-      toast.success(service ? "Service updated" : "Service added. Its first check runs within five minutes.");
+      toast.success(service ? "Monitor updated" : "Monitor added. Its first check runs within five minutes.");
       onSaved();
       onClose();
     } catch (error) {
@@ -133,9 +137,18 @@ function ServiceForm({ onClose, onSaved, service, projectId }: Omit<Props, "open
             {problem?.field === "project"
               ? problem.message
               : !service && project === NEW
-                ? "Left empty, the project takes the service's name."
-                : "Services of one project are shown together."}
+                ? "Left empty, the project takes the monitor's name."
+                : "Monitors of one project are shown together."}
           </p>
+        </div>
+      )}
+
+      {!service && project === NEW && teams.length > 1 && (
+        <div className="mb-2 mt-2">
+          <label htmlFor="service-team" className="mb-1.5 block text-sm font-medium text-foreground">
+            Team
+          </label>
+          <Select id="service-team" value={teamId ?? ""} onChange={setTeam} options={teams.map((entry) => ({ value: entry.id, label: entry.name }))} />
         </div>
       )}
 
@@ -149,7 +162,7 @@ function ServiceForm({ onClose, onSaved, service, projectId }: Omit<Props, "open
           Cancel
         </button>
         <button type="submit" className={button.primary} disabled={saving || !name.trim() || !url.trim()}>
-          {saving ? "Saving…" : service ? "Save" : "Add service"}
+          {saving ? "Saving…" : service ? "Save" : "Add monitor"}
         </button>
       </div>
     </form>

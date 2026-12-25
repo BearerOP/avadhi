@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Bell, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useNow, useOverview } from "../../lib/use-data";
+import { useOrgPath } from "../../lib/org";
 import { formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { groupByProject, type ProjectGroup, type ServiceSummary } from "../../lib/types";
 import { ApiError, send } from "../../lib/api";
@@ -33,6 +34,13 @@ export default function ServiceList() {
   const [alerts, setAlerts] = useState<string | null>(null);
 
   const services = data?.services;
+  const operable = new Set(data?.teams.filter((team) => team.canOperate).map((team) => team.id));
+  const mayAdd = operable.size > 0;
+  // With several teams, each has its own list under its name.
+  const groups = data ? groupByProject(data) : [];
+  const lists = data
+    ? data.teams.map((team) => ({ team, groups: groups.filter((group) => group.project.teamId === team.id) })).filter((entry) => entry.groups.length > 0)
+    : [];
   const down = services?.filter((service) => service.status === "down") ?? [];
   const reporting = services?.filter((service) => service.status !== "pending") ?? [];
 
@@ -40,7 +48,7 @@ export default function ServiceList() {
     <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-8 sm:px-6 sm:pt-10">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight">Services</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Monitors</h1>
           <p className="mt-1 flex min-h-5 items-center gap-2 text-sm text-muted-foreground">
             {services === undefined ? (
               !error && <span className="h-3.5 w-44 animate-pulse rounded bg-foreground/[0.07]" />
@@ -53,70 +61,76 @@ export default function ServiceList() {
                 <StatusDot state={down.length ? "down" : "up"} pulse />
                 <span className="truncate">
                   {down.length === 0
-                    ? reporting.length === 1 ? "The service is up" : `All ${reporting.length} services are up`
-                    : `${down.length} of ${reporting.length} ${reporting.length === 1 ? "service is" : "services are"} down`}
+                    ? reporting.length === 1 ? "The monitor is up" : `All ${reporting.length} monitors are up`
+                    : `${down.length} of ${reporting.length} ${reporting.length === 1 ? "monitor is" : "monitors are"} down`}
                   <span className="max-sm:hidden">{data && now ? ` · updated ${timeAgo(data.generatedAt, now)}` : ""}</span>
                 </span>
               </>
             )}
           </p>
         </div>
-        <button type="button" className={button.primary} onClick={() => setAdding(true)}>
-          <Plus />
-          Add service
-        </button>
+        {mayAdd && (
+          <button type="button" className={button.primary} onClick={() => setAdding(true)}>
+            <Plus />
+            Add monitor
+          </button>
+        )}
       </div>
 
-      <section className="mt-6 overflow-clip rounded-2xl border border-border bg-surface" aria-label="Monitored services">
-        <div className={`${GRID} hidden h-10 border-b border-border text-xs text-muted-foreground md:grid`}>
-          <span>Service</span>
-          <span>Last 90 days</span>
-          <span className="text-right">Uptime</span>
-          <span className="text-right">Response</span>
-          <span />
-        </div>
-
-        {services === undefined ? (
-          error ? (
-            <div className="px-5 py-14 text-center">
-              <p className="text-sm text-foreground">{error.message ?? "The services could not be loaded."}</p>
-              <button type="button" className={`${button.secondary} mt-4`} onClick={() => mutate()}>
-                Try again
-              </button>
-            </div>
-          ) : (
-            isLoading && Array.from({ length: 4 }, (_, index) => <RowSkeleton key={index} />)
-          )
-        ) : services.length === 0 ? (
-          <div className="px-5 py-16 text-center">
-            <p className="text-base font-medium text-foreground">Add your first service</p>
-            <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">
-              Give Avadhi an address. It is checked every five minutes, and its history builds up here.
-            </p>
-            <button type="button" className={`${button.primary} mt-5`} onClick={() => setAdding(true)}>
-              <Plus />
-              Add service
-            </button>
+      {services && services.length > 0 ? (
+        lists.map(({ team, groups: owned }) => (
+          <div key={team.id} className="mt-6">
+            {data!.teams.length > 1 && <h2 className="mb-2.5 truncate text-sm font-medium text-muted-foreground">{team.name}</h2>}
+            <Panel label={data!.teams.length > 1 ? `Monitors of ${team.name}` : "Monitors"}>
+              <ul className="divide-y divide-border">
+                {owned.map((group) =>
+                  group.single ? (
+                    <Row key={group.project.id} service={group.services[0]!} />
+                  ) : (
+                    <ProjectRows
+                      key={group.project.id}
+                      group={group}
+                      canOperate={operable.has(team.id)}
+                      onAdd={() => setAdding(group.project.id)}
+                      onAlerts={() => setAlerts(group.project.id)}
+                      onRename={() => setRenaming(group)}
+                      onRemove={() => setRemoving(group)}
+                    />
+                  )
+                )}
+              </ul>
+            </Panel>
           </div>
-        ) : (
-          <ul className="divide-y divide-border">
-            {groupByProject(data!).map((group) =>
-              group.single ? (
-                <Row key={group.project.id} service={group.services[0]!} />
-              ) : (
-                <ProjectRows
-                  key={group.project.id}
-                  group={group}
-                  onAdd={() => setAdding(group.project.id)}
-                  onAlerts={() => setAlerts(group.project.id)}
-                  onRename={() => setRenaming(group)}
-                  onRemove={() => setRemoving(group)}
-                />
-              )
+        ))
+      ) : (
+        <div className="mt-6">
+          <Panel label="Monitors">
+            {services ? (
+              <div className="px-5 py-16 text-center">
+                <p className="text-base font-medium text-foreground">{mayAdd ? "Add your first monitor" : "No monitors yet"}</p>
+                <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
+                  {mayAdd ? "Give Avadhi an address. It is checked every five minutes, and its history builds up here." : "Your teams have none yet, or you are not in a team. An admin can add you to one."}
+                </p>
+                {mayAdd && (
+                  <button type="button" className={`${button.primary} mt-5`} onClick={() => setAdding(true)}>
+                    <Plus />
+                    Add monitor
+                  </button>
+                )}
+              </div>
+            ) : error ? (
+              <div className="px-5 py-14 text-center">
+                <p className="text-sm text-foreground">{error.message ?? "The monitors could not be loaded."}</p>
+                <button type="button" className={`${button.secondary} mt-4`} onClick={() => mutate()}>
+                  Try again
+                </button>
+              </div>
+            ) : (
+              isLoading && Array.from({ length: 4 }, (_, index) => <RowSkeleton key={index} />)
             )}
-          </ul>
-        )}
-      </section>
+          </Panel>
+        </div>
+      )}
 
       {services && services.length > 0 && (
         <p className="mt-3 text-xs text-muted-foreground">
@@ -137,7 +151,7 @@ export default function ServiceList() {
         open={removing !== null}
         onClose={() => setRemoving(null)}
         title={`Delete ${removing?.project.name ?? "project"}?`}
-        body={`Its ${removing?.services.length === 1 ? "service is" : `${removing?.services.length ?? 0} services are`} removed with their checks and history, and they disappear from any status page that lists them. This cannot be undone.`}
+        body={`Its ${removing?.services.length === 1 ? "monitor is" : `${removing?.services.length ?? 0} monitors are`} removed with their checks and history, and they disappear from any status page that lists them. This cannot be undone.`}
         action="Delete project"
         onConfirm={async () => {
           if (!removing) return;
@@ -150,11 +164,27 @@ export default function ServiceList() {
   );
 }
 
+/** The card a list of monitors sits in, with its column names. */
+function Panel({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <section className="overflow-clip rounded-2xl border border-border bg-surface" aria-label={label}>
+      <div className={`${GRID} hidden h-10 border-b border-border text-xs text-muted-foreground md:grid`}>
+        <span>Monitor</span>
+        <span>Last 90 days</span>
+        <span className="text-right">Uptime</span>
+        <span className="text-right">Response</span>
+        <span />
+      </div>
+      {children}
+    </section>
+  );
+}
+
 const ICON_BUTTON =
   "grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 [&_svg]:size-4";
 
 /** A project and its services: one heading with the worst state, then a row each. */
-function ProjectRows({ group, onAdd, onAlerts, onRename, onRemove }: { group: ProjectGroup; onAdd: () => void; onAlerts: () => void; onRename: () => void; onRemove: () => void }) {
+function ProjectRows({ group, canOperate, onAdd, onAlerts, onRename, onRemove }: { group: ProjectGroup; canOperate: boolean; onAdd: () => void; onAlerts: () => void; onRename: () => void; onRemove: () => void }) {
   const { project, services } = group;
   const down = services.filter((service) => service.status === "down").length;
   const state = down ? "down" : services.every((service) => service.status === "pending") ? "pending" : "up";
@@ -162,27 +192,29 @@ function ProjectRows({ group, onAdd, onAlerts, onRename, onRemove }: { group: Pr
     <li>
       <div className="flex h-12 items-center gap-2.5 bg-foreground/[0.025] pl-4 pr-2 sm:pl-5 sm:pr-3">
         <StatusDot state={state} />
-        <h2 className="min-w-0 truncate text-sm font-semibold text-foreground" title={project.name}>
+        <h3 className="min-w-0 truncate text-sm font-semibold text-foreground" title={project.name}>
           {project.name}
-        </h2>
+        </h3>
         <p className="shrink-0 text-xs text-muted-foreground">
-          {services.length} {services.length === 1 ? "service" : "services"}
+          {services.length} {services.length === 1 ? "monitor" : "monitors"}
           {down > 0 && <span className="text-red-600 dark:text-red-400"> · {down} down</span>}
         </p>
-        <div className="ml-auto flex shrink-0 items-center">
-          <button type="button" className={ICON_BUTTON} onClick={onAdd} aria-label={`Add a service to ${project.name}`} title="Add a service">
-            <Plus />
-          </button>
-          <button type="button" className={ICON_BUTTON} onClick={onAlerts} aria-label={`Alerts for ${project.name}`} title="Alerts and escalation">
-            <Bell />
-          </button>
-          <button type="button" className={ICON_BUTTON} onClick={onRename} aria-label={`Rename ${project.name}`} title="Rename">
-            <Pencil />
-          </button>
-          <button type="button" className={ICON_BUTTON} onClick={onRemove} aria-label={`Delete ${project.name}`} title="Delete project">
-            <Trash2 />
-          </button>
-        </div>
+        {canOperate && (
+          <div className="ml-auto flex shrink-0 items-center">
+            <button type="button" className={ICON_BUTTON} onClick={onAdd} aria-label={`Add a monitor to ${project.name}`} title="Add a monitor">
+              <Plus />
+            </button>
+            <button type="button" className={ICON_BUTTON} onClick={onAlerts} aria-label={`Alerts for ${project.name}`} title="Alerts and escalation">
+              <Bell />
+            </button>
+            <button type="button" className={ICON_BUTTON} onClick={onRename} aria-label={`Rename ${project.name}`} title="Rename">
+              <Pencil />
+            </button>
+            <button type="button" className={ICON_BUTTON} onClick={onRemove} aria-label={`Delete ${project.name}`} title="Delete project">
+              <Trash2 />
+            </button>
+          </div>
+        )}
       </div>
       <ul className="divide-y divide-border border-t border-border">
         {services.map((service) => (
@@ -239,10 +271,11 @@ function RenameForm({ group, onClose, onSaved }: { group: ProjectGroup; onClose:
 }
 
 function Row({ service, nested = false }: { service: ServiceSummary; nested?: boolean }) {
+  const path = useOrgPath();
   return (
     <li>
       <Link
-        href={`/dashboard/${service.id}`}
+        href={path(`/m/${service.id}`)}
         className={`${GRID} group py-3.5 outline-none transition-colors duration-150 hover:bg-foreground/[0.025] focus-visible:bg-foreground/[0.04]`}
       >
         {/* Indented inside the name's own column, so the other columns stay in line. */}
