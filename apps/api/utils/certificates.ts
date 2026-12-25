@@ -1,5 +1,5 @@
 import { prismaClient } from "store/client";
-import { tell } from "./escalation";
+import { senderOf, tell } from "./escalation";
 import { forgetMails } from "./mail-limit";
 import { alertContext, policyFor, resolveStep, wholeTeam } from "./policy";
 
@@ -33,6 +33,7 @@ export async function warnCertificates(now = new Date()) {
     const failed = await tell(team.organization.id, targets, {
       kind: "certificate",
       org: team.organization.slug,
+      sender: senderOf(team),
       monitor: { id: website.id, name: website.name, url: website.url, project: website.project!.name },
       at: now,
       certExpiresAt: certExpiresAt!,

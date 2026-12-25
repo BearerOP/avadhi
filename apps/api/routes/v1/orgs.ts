@@ -3,9 +3,9 @@ import { prismaClient } from "store/client";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, orgAllows, type OrgAccess, type OrgRole, type TeamRole } from "../../utils/access";
 import { invalidate } from "../../utils/cache";
-import { webOrigin } from "../../utils/alert-messages";
+import { webOrigin } from "../../utils/web";
 import { HttpError, handle, valid } from "../../utils/http";
-import { mailHtml, mailText, type MailContent } from "../../utils/mail-layout";
+import { ABOUT_LINK, mailHtml, mailText, type MailContent } from "../../utils/mail-layout";
 import { sendMail } from "../../utils/notifier";
 import { audit, createOrganization, hashToken, lockOrg, newToken, settle } from "../../utils/orgs";
 import { ADDRESS, dropTarget } from "../../utils/policy";
@@ -361,13 +361,15 @@ async function assertMaySend(orgId: string) {
 async function mailInvitation(orgId: string, input: { email: string; org: string; inviter: string; team: string | null; token: string }) {
   const content: MailContent = {
     preview: `${input.inviter} invited you to ${input.org}`,
+    state: { label: "Invitation", tone: "up" },
     title: `Join ${input.org} on Avadhi`,
     lines: [
       `${input.inviter} invited you to ${input.team ? `the ${input.team} team of ${input.org}` : input.org}. Avadhi watches websites and APIs and tells the right people when one goes down.`,
       `Sign in with ${input.email} to accept. The link works for ${INVITE_DAYS} days.`,
     ],
     buttons: [{ label: "View invitation", url: `${webOrigin()}/invite/${input.token}` }],
-    footnote: "If you did not expect this, ignore it and nothing happens.",
+    note: "If you did not expect this, ignore it and nothing happens.",
+    footer: { why: `This was sent to ${input.email} because ${input.inviter} invited that address.`, links: [ABOUT_LINK()] },
   };
   if (!(await takeMail(orgId, false))) return null;
   return sendMail(input.email, `${input.inviter} invited you to ${input.org} on Avadhi`, mailText(content), mailHtml(content));

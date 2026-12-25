@@ -5,7 +5,7 @@ import { invalidate } from "./cache";
 import { insist, postTo } from "./channels";
 import { returnMail, takeMail } from "./mail-limit";
 import { sendMail } from "./notifier";
-import { alertContext, canSee, isGone, levelsOf, managers, policyOf, policyToKeep, resolveStep, wholeTeam, type AlertContext, type Target } from "./policy";
+import { alertContext, canSee, isGone, levelsOf, managers, policyOf, policyToKeep, resolveStep, wholeTeam, type AlertContext, type Target, type TeamContext } from "./policy";
 
 // Incidents: opening, climbing the alert levels, and closing.
 //
@@ -73,6 +73,7 @@ export const allSent = async () => {
 };
 
 const monitorOf = (website: AlertContext): Notice["monitor"] => ({ id: website.id, name: website.name, url: website.url, project: website.project?.name ?? null });
+export const senderOf = (team: TeamContext | null | undefined): Notice["sender"] => (team ? { org: team.organization.name, team: team.name, teamId: team.id } : null);
 
 /** News that somebody has to act on. The rest can do without the last of the day's emails, and is given up after a few tries. */
 const URGENT: readonly Notice["kind"][] = ["down", "still", "everyone"];
@@ -112,6 +113,7 @@ function noticeOf(incident: Incident, { kind, level, actor, at }: News): Notice 
   return {
     kind,
     org: incident.Website.project?.team?.organization.slug ?? "",
+    sender: senderOf(incident.Website.project?.team),
     monitor: monitorOf(incident.Website),
     incident: { id: incident.id, startedAt: incident.startedAt, cause: incident.cause, statusCode: incident.status_code, test: incident.test },
     // What is still going on is told as of now, however long it took to get through.

@@ -64,7 +64,7 @@ export async function POST(request: Request) {
       auth: { user, pass },
     });
     const info = await transporter.sendMail({
-      from: user,
+      from: { name: "Avadhi", address: user },
       to,
       subject: subject.replace(/[\r\n]+/g, " ").slice(0, 200),
       text,

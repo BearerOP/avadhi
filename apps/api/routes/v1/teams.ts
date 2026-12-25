@@ -4,7 +4,7 @@ import { Router } from "express";
 import { prismaClient, type ChannelKind } from "store/client";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf } from "../../utils/access";
-import { webOrigin } from "../../utils/alert-messages";
+import { webOrigin } from "../../utils/web";
 import { CHANNEL_KINDS, newSigningKey, postTo, readAddress, sealChannel } from "../../utils/channels";
 import { HttpError, handle, valid } from "../../utils/http";
 import { audit } from "../../utils/orgs";

@@ -1,23 +1,16 @@
 import type { ChannelMessage } from "./channels";
-import { mailHtml, mailText, type MailContent } from "./mail-layout";
+import { ABOUT_LINK, mailHtml, mailText, type MailContent } from "./mail-layout";
+import { webOrigin } from "./web";
 
 // What alerts say, by email and in channels.
-
-/** Where links in messages point: the web app, not this API. */
-export const webOrigin = () => {
-  if (process.env.WEB_URL) return process.env.WEB_URL.replace(/\/+$/, "");
-  try {
-    if (process.env.MAIL_RELAY_URL) return new URL(process.env.MAIL_RELAY_URL).origin;
-  } catch {
-    // Falls through to the public address.
-  }
-  return "https://avadhi.bearerop.in";
-};
 
 export interface Notice {
   /** `down` first, `still` for every later level, `everyone` when nobody on the levels can take it. The first message of all is always `down`. */
   kind: "down" | "still" | "everyone" | "acknowledged" | "up" | "closed" | "test-over" | "certificate";
+  /** The organization's part of an address: /o/<org>. */
   org: string;
+  /** Whose alerts these are, for the end of an email. */
+  sender: { org: string; team: string; teamId: string } | null;
   monitor: { id: string; name: string; url: string; project: string | null };
   incident?: { id: string; startedAt: Date; cause: string; statusCode: number | null; test: boolean };
   at: Date;
@@ -31,18 +24,19 @@ export interface Notice {
 const utc = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 export const atUtc = (date: Date) => `${utc.format(date)} UTC`;
 
+const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 export function lasting(from: Date, to: Date): string {
   const minutes = Math.max(1, Math.round((to.getTime() - from.getTime()) / 60_000));
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  if (minutes < 60) return count(minutes, "minute");
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  if (hours < 24) return `${hours} h${rest ? ` ${rest} min` : ""}`;
-  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  if (hours < 24) return `${count(hours, "hour")}${rest ? ` ${count(rest, "minute")}` : ""}`;
+  return `${count(Math.floor(hours / 24), "day")}${hours % 24 ? ` ${count(hours % 24, "hour")}` : ""}`;
 }
 
 const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
-function words({ kind, monitor, incident, at, actor, certExpiresAt }: Notice): { state: NonNullable<MailContent["state"]>; subject: string; title: string; lines: string[]; asks: boolean } {
+function words({ kind, monitor, incident, at, actor, certExpiresAt }: Notice): { state: MailContent["state"]; subject: string; title: string; lines: string[]; asks: boolean } {
   const { name } = monitor;
   const cause = sentence(incident?.cause || "It did not answer");
   const length = incident ? lasting(incident.startedAt, at) : "";
@@ -66,7 +60,7 @@ function words({ kind, monitor, incident, at, actor, certExpiresAt }: Notice): {
     case "up":
       return say("Back up", "up", `Back up: ${name}`, `${name} is back up`, [`It was down for ${length}.`]);
     case "closed":
-      return say("Closed", "up", `Closed: ${name}`, `${actor} closed the incident`, [`The incident of ${name} was open for ${length}.`]);
+      return say("Closed", "up", `Closed: ${name}`, `${actor} closed the incident`, [`The incident on ${name} was open for ${length}.`]);
     case "test-over":
       return say("Test alert", "neutral", `${name}, test is over`, "The test is over", [`${actor ? `${actor} ended it` : "It ended"} after ${length}.`]);
     case "certificate": {
@@ -77,13 +71,27 @@ function words({ kind, monitor, incident, at, actor, certExpiresAt }: Notice): {
   }
 }
 
+/** The end of an email: why they got it, and links they can open. */
+function footerFor({ org, sender }: Notice, member: boolean): MailContent["footer"] {
+  const whose = sender ? `the ${sender.team}${/\bteam$/i.test(sender.team) ? "" : " team"} at ${sender.org}` : "a team";
+  if (!member) return { why: `You get this because ${whose} added this address to its alerts. Ask them to remove it if you should not get these.`, links: [ABOUT_LINK()] };
+  const home = `${webOrigin()}/o/${org}`;
+  return {
+    why: `You get this because the alerts of ${whose} include you.`,
+    links: [{ label: "Dashboard", url: home }, ...(sender ? [{ label: "Alert levels", url: `${home}/settings/teams/${sender.teamId}` }] : []), { label: "Incidents", url: `${home}/incidents` }],
+  };
+}
+
+const ENDED: readonly Notice["kind"][] = ["up", "closed", "test-over"];
+/** One fact, or none when there is nothing to say. */
+const fact = (label: string, value: string | false | null | undefined): [string, string][] => (value ? [[label, value]] : []);
 const addressOf = (url: string) => url.replace(/^https?:\/\//, "");
 export const incidentUrl = (org: string, id: string) => `${webOrigin()}/o/${org}/incidents/${id}`;
 export const ackUrl = (token: string) => `${webOrigin()}/ack/${token}`;
 
 /** An email. `token` is the reader's own link; members can also open the dashboard. */
 export function mailFor(notice: Notice, reader: { token?: string; member: boolean }) {
-  const { monitor, incident, level, certExpiresAt, org } = notice;
+  const { kind, monitor, incident, level, certExpiresAt, org, at } = notice;
   const { state, subject, title, lines, asks } = words(notice);
   const view = incident ? { label: "View incident", url: incidentUrl(org, incident.id) } : { label: "View monitor", url: `${webOrigin()}/o/${org}/m/${monitor.id}` };
   const content: MailContent = {
@@ -92,18 +100,20 @@ export function mailFor(notice: Notice, reader: { token?: string; member: boolea
     title,
     lines,
     facts: [
-      ["Address", addressOf(monitor.url)],
-      ...(monitor.project && monitor.project !== monitor.name ? [["Project", monitor.project] as [string, string]] : []),
-      ...(incident ? [["Began", atUtc(incident.startedAt)] as [string, string]] : []),
-      ...(certExpiresAt ? [["Expires", atUtc(certExpiresAt)] as [string, string]] : []),
-      ...(asks && level ? [["Level", level] as [string, string]] : []),
+      ["Address", addressOf(monitor.url), /^https?:/.test(monitor.url) ? monitor.url : undefined],
+      ...fact("Project", monitor.project !== monitor.name && monitor.project),
+      ...fact("Began", incident && atUtc(incident.startedAt)),
+      ...fact("Ended", incident && ENDED.includes(kind) && atUtc(at)),
+      ...fact("Expires", certExpiresAt && atUtc(certExpiresAt)),
+      ...fact("Level", asks && level),
     ],
     buttons: [
       ...(asks && reader.token ? [{ label: "Acknowledge", url: ackUrl(reader.token) }] : []),
-      ...(reader.member ? [{ ...view, kind: asks ? ("secondary" as const) : ("primary" as const) }] : []),
-      ...(asks && reader.token ? [{ label: "I'm unavailable", url: `${ackUrl(reader.token)}?away=1`, kind: "secondary" as const }] : []),
+      ...(reader.member ? [view] : []),
+      ...(asks && reader.token ? [{ label: "I'm unavailable", url: `${ackUrl(reader.token)}?away=1` }] : []),
     ],
-    footnote: asks ? "Acknowledge to tell the others you are on it. If you are unavailable, the next people are told at once." : undefined,
+    note: asks ? "Acknowledge to tell the others you are on it. If you are unavailable, the next people are told at once." : undefined,
+    footer: footerFor(notice, reader.member),
   };
   return { subject, text: mailText(content), html: mailHtml(content) };
 }

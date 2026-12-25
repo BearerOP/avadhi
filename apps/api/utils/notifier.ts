@@ -37,7 +37,7 @@ const sendThroughSmtp = async (mail: Mail) => {
   });
 
   return transporter.sendMail({
-    from: process.env.SMTP_EMAIL || "",
+    from: { name: "Avadhi", address: process.env.SMTP_EMAIL || "" },
     to: mail.to,
     subject: mail.subject,
     text: mail.text,
