@@ -28,6 +28,7 @@ model User {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
   websites      Website[]
+  statusPages   StatusPage[]
   accounts      Account[]
   sessions      Session[]
 }
@@ -74,8 +75,40 @@ model Website {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   ticks WebsiteTick[]
+  statusPages StatusPageService[]
   user User? @relation(fields: [user_id], references: [id], onDelete: Cascade)
   user_id String?
+}
+
+// A public page (and embeddable widget) that shows the state of the services
+// its owner picked. Only what is listed in StatusPageService is ever public.
+model StatusPage {
+  id          String   @id @default(uuid())
+  slug        String   @unique
+  title       String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  services    StatusPageService[]
+  user        User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  user_id     String
+
+  @@index([user_id])
+}
+
+// One service shown on a status page, in the owner's order. The label is the
+// public name; without one the website's own name is shown.
+model StatusPageService {
+  status_page_id String
+  website_id     String
+  position       Int      @default(0)
+  label          String?
+  createdAt      DateTime @default(now())
+  StatusPage     StatusPage @relation(fields: [status_page_id], references: [id], onDelete: Cascade)
+  Website        Website    @relation(fields: [website_id], references: [id], onDelete: Cascade)
+
+  @@id([status_page_id, website_id])
+  @@index([website_id])
 }
 
 model Region {
