@@ -10,14 +10,22 @@ const cookieDomain = process.env.AUTH_COOKIE_DOMAIN
 
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prismaClient),
+  // One email is one account, whichever button is used: signing in with the
+  // second provider links it to the account the first one created. next-auth
+  // refuses this by default (OAuthAccountNotLinked), because linking trusts the
+  // email the provider reports. Google reports only addresses it has verified
+  // and GitHub reports the account's primary address. Do not copy the flag to a
+  // provider that lets people claim any address.
   providers: [
     GoogleProvider({
       clientId: process.env.GOOGLE_CLIENT_ID!,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+      allowDangerousEmailAccountLinking: true,
     }),
     GitHubProvider({
       clientId: process.env.GITHUB_CLIENT_ID!,
       clientSecret: process.env.GITHUB_CLIENT_SECRET!,
+      allowDangerousEmailAccountLinking: true,
     }),
   ],
   pages: {
