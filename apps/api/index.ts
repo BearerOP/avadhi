@@ -1,10 +1,10 @@
 import express from "express";
 import cookieParser from "cookie-parser";
-import session from "express-session";
 import cors from "cors";
 import v1Router from "./routes/v1/index";
 import 'dotenv/config';
 import { escalateDue } from "./utils/escalation";
+import { adoptOrphans } from "./utils/orgs";
 
 declare global {
     namespace Express {
@@ -14,13 +14,6 @@ declare global {
       }
     }
   }
-
-declare module 'express-session' {
-  interface SessionData {
-    oauthState?: string;
-  }
-}
-
 
 const app = express();
 
@@ -44,18 +37,6 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
-
-// Session middleware for OAuth state management
-app.use(session({
-  secret: process.env.SESSION_SECRET || 'your-session-secret-change-this-in-production',
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    secure: process.env.NODE_ENV === 'production', // Use secure cookies in production
-    httpOnly: true,
-    maxAge: 1000 * 60 * 15 // 15 minutes
-  }
-}));
 
 // Health check endpoint
 // When this process started. A free Render service that was put to sleep is
@@ -91,6 +72,9 @@ setInterval(async () => {
 }, 60_000);
 
 const port = process.env.PORT || 8000;
+
+// What an API from before teams created in its last minutes has no team yet.
+adoptOrphans().catch((error) => console.error("Adopting orphans failed:", error));
 
 app.listen(port, () => {
   console.log(`🚀 API Server is running on http://localhost:${port}`);

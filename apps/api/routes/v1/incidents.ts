@@ -2,6 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import { prismaClient } from "store/client";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
+import { accessOf } from "../../utils/access";
+import { handle } from "../../utils/http";
 import { acknowledge, reportDown, reportUp } from "../../utils/escalation";
 
 const incidentsRouter = Router();
@@ -85,24 +87,20 @@ incidentsRouter.post("/ack/:token", async (req, res) => {
   }
 });
 
-// From the dashboard, by the owner.
-incidentsRouter.post("/:id/ack", nextAuthSessionAuth, async (req, res) => {
-  try {
+// From the dashboard, by someone of the team.
+incidentsRouter.post(
+  "/:id/ack",
+  nextAuthSessionAuth,
+  handle(async (req) => {
     const id = req.params.id as string;
-    const owned = await prismaClient.incident.findFirst({
-      where: { id, Website: { user_id: req.userId as string } },
-      select: { id: true },
+    const access = await accessOf(req.userId!);
+    const incident = await prismaClient.incident.findUnique({
+      where: { id },
+      select: { Website: { select: { project: { select: { team_id: true } } } } },
     });
-    if (!owned) {
-      res.status(404).json({ message: "Incident not found" });
-      return;
-    }
+    access.team(incident?.Website.project?.team_id, "team.operate", "Incident");
     await acknowledge({ id });
-    res.status(200).json({ message: "Acknowledged" });
-  } catch (error) {
-    console.error("Acknowledge incident error:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
-});
+  })
+);
 
 export default incidentsRouter;

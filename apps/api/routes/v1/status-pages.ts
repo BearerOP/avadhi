@@ -1,16 +1,18 @@
 import { Router } from "express";
 import { prismaClient } from "store/client";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
+import { accessOf, type Access, type TeamAction } from "../../utils/access";
+import { HttpError, handle } from "../../utils/http";
 import { cleanName, cleanSlug } from "../../utils/validate";
 
 // Status pages: a public page, and an embeddable widget, that show the state
-// of the services their owner picked. These routes are the owner's side
+// of the services their team picked. These routes are the team's side
 // (create, change, delete). The public side is served by the web app, which
 // reads the same tables through store/metrics.
 
 const statusPagesRouter = Router();
 
-const MAX_PAGES = 5;
+const MAX_PAGES = 10;
 const MAX_SERVICES_PER_PAGE = 30;
 const MAX_DESCRIPTION = 200;
 
@@ -24,6 +26,7 @@ type PageWithServices = Awaited<
 
 const toDto = (page: PageWithServices) => ({
   id: page.id,
+  teamId: page.team_id,
   slug: page.slug,
   title: page.title,
   description: page.description,
@@ -51,7 +54,7 @@ interface CleanInput {
 // Checks the parts of the body that are present. `required` lists what must be.
 async function readInput(
   body: any,
-  userId: string,
+  teamId: string,
   required: (keyof CleanInput)[]
 ): Promise<CleanInput | Problem> {
   const input: CleanInput = {};
@@ -114,9 +117,9 @@ async function readInput(
       services.push({ websiteId, label });
     }
 
-    // Only the owner's own services may be put on a page.
+    // Only the services of the page's own team may be put on it.
     const owned = await prismaClient.website.count({
-      where: { user_id: userId, id: { in: [...seen] } },
+      where: { project: { team_id: teamId }, id: { in: [...seen] } },
     });
     if (owned !== seen.size) {
       return { status: 400, message: "One of the services could not be found", field: "services" };
@@ -129,162 +132,124 @@ async function readInput(
 
 const isProblem = (value: CleanInput | Problem): value is Problem => "status" in value;
 
-statusPagesRouter.get("/", nextAuthSessionAuth, async (req, res) => {
-  try {
+/** A page the person may do that to. */
+async function pageFor(access: Access, id: string, action: TeamAction) {
+  const page = await prismaClient.statusPage.findUnique({ where: { id }, select: { id: true, team_id: true } });
+  const team = access.team(page?.team_id, action, "Status page");
+  return { page: page!, team };
+}
+
+const slugTaken = (error: any) => {
+  if (error?.code === "P2002") throw new HttpError(409, "That address is taken", "slug");
+  throw error;
+};
+
+statusPagesRouter.use(nextAuthSessionAuth);
+
+statusPagesRouter.get(
+  "/",
+  handle(async (req) => {
+    const access = await accessOf(req.userId!);
+    const org = access.org(req.query.org);
     const pages = await prismaClient.statusPage.findMany({
-      where: { user_id: req.userId as string },
+      where: { team_id: { in: access.teamsIn(org.id).map((team) => team.id) } },
       orderBy: { createdAt: "asc" },
       include: withServices,
     });
-
-    res.status(200).json({ message: "Status pages fetched successfully", data: pages.map(toDto) });
-  } catch (error) {
-    console.error("Get status pages error:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
-});
+    return pages.map(toDto);
+  })
+);
 
 // Whether an address is free, for the form to say so while the user types.
-statusPagesRouter.get("/slug-available", nextAuthSessionAuth, async (req, res) => {
-  try {
+statusPagesRouter.get(
+  "/slug-available",
+  handle(async (req) => {
     const slug = cleanSlug(req.query.slug);
-    if ("error" in slug) {
-      res.status(200).json({ data: { available: false, reason: slug.error } });
-      return;
-    }
+    if ("error" in slug) return { available: false, reason: slug.error };
+    const existing = await prismaClient.statusPage.findUnique({ where: { slug: slug.slug }, select: { id: true } });
+    const available = !existing || existing.id === req.query.except;
+    return { available, reason: available ? null : "That address is taken" };
+  })
+);
 
-    const existing = await prismaClient.statusPage.findUnique({
-      where: { slug: slug.slug },
-      select: { id: true, user_id: true },
-    });
-    const mine = existing?.id === req.query.except && existing?.user_id === req.userId;
+statusPagesRouter.post(
+  "/",
+  handle(async (req) => {
+    const access = await accessOf(req.userId!);
+    const teamId =
+      typeof req.body?.teamId === "string" && req.body.teamId
+        ? req.body.teamId
+        : access.teamsIn(access.org(req.body?.org).id, "team.operate")[0]?.id;
+    const team = access.team(teamId, "team.operate");
 
-    res.status(200).json({
-      data: {
-        available: !existing || mine,
-        reason: !existing || mine ? null : "That address is taken",
-      },
-    });
-  } catch (error) {
-    console.error("Slug check error:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
-});
+    const input = await readInput(req.body, team.id, ["title", "slug", "services"]);
+    if (isProblem(input)) throw new HttpError(input.status, input.message, input.field);
 
-statusPagesRouter.post("/", nextAuthSessionAuth, async (req, res) => {
-  try {
-    const userId = req.userId as string;
+    const count = await prismaClient.statusPage.count({ where: { team: { org_id: team.orgId } } });
+    if (count >= MAX_PAGES) throw new HttpError(400, `An organization can have up to ${MAX_PAGES} status pages`);
 
-    const input = await readInput(req.body, userId, ["title", "slug", "services"]);
-    if (isProblem(input)) {
-      res.status(input.status).json({ message: input.message, field: input.field });
-      return;
-    }
-
-    const count = await prismaClient.statusPage.count({ where: { user_id: userId } });
-    if (count >= MAX_PAGES) {
-      res.status(400).json({ message: `You can have up to ${MAX_PAGES} status pages` });
-      return;
-    }
-
-    const page = await prismaClient.statusPage.create({
-      data: {
-        title: input.title!,
-        slug: input.slug!,
-        description: input.description ?? null,
-        user_id: userId,
-        services: {
-          create: input.services!.map((service, position) => ({
-            website_id: service.websiteId,
-            label: service.label,
-            position,
-          })),
-        },
-      },
-      include: withServices,
-    });
-
-    res.status(201).json({ message: "Status page created successfully", data: toDto(page) });
-  } catch (error: any) {
-    if (error.code === "P2002") {
-      res.status(409).json({ message: "That address is taken", field: "slug" });
-      return;
-    }
-    console.error("Create status page error:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
-});
-
-statusPagesRouter.patch("/:id", nextAuthSessionAuth, async (req, res) => {
-  try {
-    const userId = req.userId as string;
-    const id = req.params.id as string;
-
-    const existing = await prismaClient.statusPage.findFirst({
-      where: { id, user_id: userId },
-      select: { id: true },
-    });
-    if (!existing) {
-      res.status(404).json({ message: "Status page not found" });
-      return;
-    }
-
-    const input = await readInput(req.body, userId, []);
-    if (isProblem(input)) {
-      res.status(input.status).json({ message: input.message, field: input.field });
-      return;
-    }
-
-    const page = await prismaClient.$transaction(async (tx) => {
-      if (input.services) {
-        await tx.statusPageService.deleteMany({ where: { status_page_id: id } });
-        await tx.statusPageService.createMany({
-          data: input.services.map((service, position) => ({
-            status_page_id: id,
-            website_id: service.websiteId,
-            label: service.label,
-            position,
-          })),
-        });
-      }
-      return tx.statusPage.update({
-        where: { id },
+    const page = await prismaClient.statusPage
+      .create({
         data: {
-          ...(input.title !== undefined && { title: input.title }),
-          ...(input.slug !== undefined && { slug: input.slug }),
-          ...(input.description !== undefined && { description: input.description }),
+          title: input.title!,
+          slug: input.slug!,
+          description: input.description ?? null,
+          user_id: req.userId!,
+          team_id: team.id,
+          services: {
+            create: input.services!.map((service, position) => ({ website_id: service.websiteId, label: service.label, position })),
+          },
         },
         include: withServices,
-      });
-    });
+      })
+      .catch(slugTaken);
+    return toDto(page!);
+  }, 201)
+);
 
-    res.status(200).json({ message: "Status page updated successfully", data: toDto(page) });
-  } catch (error: any) {
-    if (error.code === "P2002") {
-      res.status(409).json({ message: "That address is taken", field: "slug" });
-      return;
-    }
-    console.error("Update status page error:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
-});
+statusPagesRouter.patch(
+  "/:id",
+  handle(async (req) => {
+    const { page: existing, team } = await pageFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
+    const id = existing.id;
 
-statusPagesRouter.delete("/:id", nextAuthSessionAuth, async (req, res) => {
-  try {
-    const result = await prismaClient.statusPage.deleteMany({
-      where: { id: req.params.id as string, user_id: req.userId as string },
-    });
+    const input = await readInput(req.body, team.id, []);
+    if (isProblem(input)) throw new HttpError(input.status, input.message, input.field);
 
-    if (result.count === 0) {
-      res.status(404).json({ message: "Status page not found" });
-      return;
-    }
+    const page = await prismaClient
+      .$transaction(async (tx) => {
+        if (input.services) {
+          await tx.statusPageService.deleteMany({ where: { status_page_id: id } });
+          await tx.statusPageService.createMany({
+            data: input.services.map((service, position) => ({
+              status_page_id: id,
+              website_id: service.websiteId,
+              label: service.label,
+              position,
+            })),
+          });
+        }
+        return tx.statusPage.update({
+          where: { id },
+          data: {
+            ...(input.title !== undefined && { title: input.title }),
+            ...(input.slug !== undefined && { slug: input.slug }),
+            ...(input.description !== undefined && { description: input.description }),
+          },
+          include: withServices,
+        });
+      })
+      .catch(slugTaken);
+    return toDto(page!);
+  })
+);
 
-    res.status(200).json({ message: "Status page deleted successfully" });
-  } catch (error) {
-    console.error("Delete status page error:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
-});
+statusPagesRouter.delete(
+  "/:id",
+  handle(async (req) => {
+    const { page } = await pageFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
+    await prismaClient.statusPage.delete({ where: { id: page.id } });
+  })
+);
 
 export default statusPagesRouter;

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import type { Prisma } from "store/client";
 import { prismaClient } from "store/client";
 import { sendMail } from "./notifier";
+import { escapeHtml } from "./mail-layout";
 import { generateDowntimeAlertHTML } from "./email-templates";
 
 // Incidents and who is told about them.
@@ -22,7 +24,7 @@ export interface Step {
 }
 
 /** Where links in emails point: the web app, not this API. */
-const webOrigin = () => {
+export const webOrigin = () => {
   if (process.env.WEB_URL) return process.env.WEB_URL.replace(/\/+$/, "");
   try {
     if (process.env.MAIL_RELAY_URL) return new URL(process.env.MAIL_RELAY_URL).origin;
@@ -32,27 +34,62 @@ const webOrigin = () => {
   return "https://avadhi.bearerop.in";
 };
 
-const escapeHtml = (text: string) =>
-  text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] as string);
 
-/** A project's levels in order; with none saved, its owner at once. */
-export function effectiveSteps(saved: Step[], ownerEmail: string | null | undefined): Step[] {
+/** A project's levels in order; with none saved, its team at once. */
+export function effectiveSteps(saved: Step[], fallback: string[]): Step[] {
   const steps = [...saved].sort((a, b) => a.position - b.position).filter((step) => step.emails.length > 0);
   if (steps.length > 0) return steps;
-  return ownerEmail ? [{ position: 1, afterMinutes: 0, emails: [ownerEmail] }] : [];
+  return fallback.length > 0 ? [{ position: 1, afterMinutes: 0, emails: fallback }] : [];
 }
 
-const withContext = {
-  Website: {
+/** What is read of a service to know who hears about it. */
+export const alertContext = {
+  id: true,
+  name: true,
+  url: true,
+  project: {
     select: {
-      id: true,
       name: true,
-      url: true,
-      user: { select: { email: true } },
-      project: { select: { name: true, escalation: true } },
+      escalation: true,
+      team: {
+        select: {
+          members: { where: { role: { in: ["LEAD", "RESPONDER"] } }, orderBy: { createdAt: "asc" }, select: { user: { select: { email: true } } } },
+          organization: { select: { members: { where: { role: "OWNER" }, select: { user: { select: { email: true } } } } } },
+        },
+      },
     },
   },
-} as const;
+} satisfies Prisma.WebsiteSelect;
+
+const MAX_DEFAULT = 20;
+type Reached = { user: { email: string } }[];
+
+/** The team's leads and responders, or the organization's owners when it has none. */
+export function defaultRecipients(team: { members: Reached; organization: { members: Reached } } | null | undefined): string[] {
+  const people = team?.members.length ? team.members : (team?.organization.members ?? []);
+  return people.map((member) => member.user.email).slice(0, MAX_DEFAULT);
+}
+
+const withContext = { Website: { select: alertContext } } satisfies Prisma.IncidentInclude;
+
+/** Someone left the organization: their address leaves its alert levels too. */
+export async function dropAddress(orgId: string, email: string) {
+  const affected = await prismaClient.project.findMany({
+    where: { team: { org_id: orgId }, escalation: { some: { emails: { has: email.toLowerCase() } } } },
+    select: { id: true, escalation: { orderBy: { position: "asc" } } },
+  });
+  for (const project of affected) {
+    const steps = project.escalation
+      .map((step) => ({ afterMinutes: step.afterMinutes, emails: step.emails.filter((entry) => entry !== email.toLowerCase()) }))
+      .filter((step) => step.emails.length > 0)
+      // Whoever is first now is told at once.
+      .map((step, index) => ({ project_id: project.id, position: index + 1, ...step, afterMinutes: index === 0 ? 0 : step.afterMinutes }));
+    await prismaClient.$transaction([
+      prismaClient.escalationStep.deleteMany({ where: { project_id: project.id } }),
+      prismaClient.escalationStep.createMany({ data: steps }),
+    ]);
+  }
+}
 
 type OpenIncident = NonNullable<Awaited<ReturnType<typeof findOpen>>>;
 
@@ -64,7 +101,7 @@ const findOpen = (id: string) => prismaClient.incident.findUnique({ where: { id 
  */
 async function escalate(incident: OpenIncident, now: Date) {
   if (incident.resolvedAt || incident.acknowledgedAt) return;
-  const steps = effectiveSteps(incident.Website.project?.escalation ?? [], incident.Website.user?.email);
+  const steps = effectiveSteps(incident.Website.project?.escalation ?? [], defaultRecipients(incident.Website.project?.team));
   const due = steps.filter(
     (step) => step.position > incident.level && incident.startedAt.getTime() + step.afterMinutes * 60_000 <= now.getTime()
   );
@@ -184,7 +221,7 @@ export async function acknowledge(where: { id: string } | { ackToken: string }) 
   return result.count > 0;
 }
 
-const ADDRESS = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+export const ADDRESS = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 /** Checks an escalation policy as sent by the dashboard. */
 export function cleanSteps(input: unknown): { steps: Omit<Step, "position">[] } | { error: string } {
