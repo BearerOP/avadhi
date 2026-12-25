@@ -10,6 +10,7 @@ import { StatusDot } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import { button } from "../ui/styles";
 import ServiceDialog from "./ServiceDialog";
+import { ServiceIndex } from "./DashboardIndex";
 
 // One grid for the header, the rows and the placeholders, so the columns
 // cannot drift apart and loading does not move anything.
@@ -102,6 +103,7 @@ export default function ServiceList() {
         </p>
       )}
 
+      <ServiceIndex />
       <ServiceDialog open={adding} onClose={() => setAdding(false)} onSaved={() => mutate()} />
     </main>
   );

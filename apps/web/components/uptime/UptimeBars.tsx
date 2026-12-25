@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DayBucket } from "../../lib/types";
 import {
   DAY_LEVEL_CLASS,
@@ -23,22 +23,48 @@ interface Props {
 
 // How many days fit is decided by the component's own width (a container
 // query), not the window's: 30 when narrow, then 60, then all 90.
+const TOOLTIP_W = 208;
+// Tall enough for the fullest tooltip (date, state, three figures).
+const TOOLTIP_H = 132;
+
 const visibility = (fromEnd: number) =>
   fromEnd >= 60 ? "hidden @[560px]:block" : fromEnd >= 30 ? "hidden @[330px]:block" : "";
 
 export default function UptimeBars({ days, size = "md", caption, className = "" }: Props) {
   const track = useRef<HTMLDivElement>(null);
-  const [hover, setHover] = useState<{ index: number; x: number } | null>(null);
+  const [hover, setHover] = useState<{ index: number; x: number; y: number; below: boolean } | null>(null);
 
+  // The day is worked out from where the pointer is along the track, not from
+  // the element under it. The pointer is over a gap between two bars about a
+  // third of the time, and reading the element made the tooltip blink there.
   const point = (event: React.PointerEvent) => {
-    const bar = (event.target as HTMLElement).closest<HTMLElement>("[data-day]");
     const box = track.current;
-    if (!bar || !box) return setHover(null);
-    const x = bar.offsetLeft + bar.offsetWidth / 2;
-    // Keep the tooltip inside the track at both ends.
-    const half = Math.min(104, box.offsetWidth / 2);
-    setHover({ index: Number(bar.dataset.day), x: Math.min(Math.max(x, half), box.offsetWidth - half) });
+    if (!box) return;
+    const bars = Array.from(box.querySelectorAll<HTMLElement>("[data-day]")).filter((bar) => bar.offsetWidth > 0);
+    const first = bars[0];
+    if (!first) return;
+    const rect = box.getBoundingClientRect();
+    const share = (event.clientX - rect.left) / rect.width;
+    const bar = bars[Math.min(bars.length - 1, Math.max(0, Math.floor(share * bars.length)))] ?? first;
+    const barRect = bar.getBoundingClientRect();
+
+    // The tooltip is fixed to the window, so no card or frame around the bars
+    // can cut it off. It sits above the bar, or below when there is no room
+    // above (the first row of a widget, say), and stays inside the window.
+    const half = Math.min(TOOLTIP_W / 2, window.innerWidth / 2 - 4);
+    const x = Math.min(Math.max(barRect.left + barRect.width / 2, half + 4), window.innerWidth - half - 4);
+    const below = rect.top < TOOLTIP_H + 12;
+    setHover({ index: Number(bar.dataset.day), x, y: below ? rect.bottom + 8 : rect.top - 8, below });
   };
+
+  // The tooltip is placed in window coordinates, so scrolling makes it stale.
+  const showing = hover !== null;
+  useEffect(() => {
+    if (!showing) return;
+    const hide = () => setHover(null);
+    window.addEventListener("scroll", hide, { passive: true, capture: true });
+    return () => window.removeEventListener("scroll", hide, { capture: true });
+  }, [showing]);
 
   const day = hover ? days[hover.index] : undefined;
   const level = day ? dayLevel(day) : "nodata";
@@ -51,6 +77,7 @@ export default function UptimeBars({ days, size = "md", caption, className = "" 
         onPointerMove={point}
         onPointerDown={point}
         onPointerLeave={() => setHover(null)}
+        onPointerCancel={() => setHover(null)}
       >
         <div className={`flex gap-[2px] ${size === "sm" ? "h-6" : "h-9"}`} role="img" aria-label={summary(days)}>
           {days.map((entry, index) => (
@@ -67,8 +94,10 @@ export default function UptimeBars({ days, size = "md", caption, className = "" 
         {day && hover && (
           <div
             role="status"
-            className="pointer-events-none absolute bottom-[calc(100%+8px)] z-20 w-52 -translate-x-1/2 rounded-lg border border-border bg-surface px-3 py-2.5 text-left shadow-lg shadow-black/10 dark:shadow-black/40"
-            style={{ left: hover.x }}
+            className={`pointer-events-none fixed z-50 w-52 -translate-x-1/2 rounded-lg border border-border bg-surface px-3 py-2.5 text-left shadow-lg shadow-black/10 dark:shadow-black/40 ${
+              hover.below ? "" : "-translate-y-full"
+            }`}
+            style={{ left: hover.x, top: hover.y }}
           >
             <p className="text-xs text-muted-foreground">{formatDay(day.date, true)}</p>
             <p className="mt-1 flex items-center gap-1.5 text-sm font-medium text-foreground">

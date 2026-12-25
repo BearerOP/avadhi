@@ -17,6 +17,8 @@ import { Segmented } from "../ui/controls";
 import { button } from "../ui/styles";
 import ServiceDialog from "./ServiceDialog";
 import ConfirmDialog from "./ConfirmDialog";
+import SitePreview from "./SitePreview";
+import { PageOutline, ServiceIndex } from "./DashboardIndex";
 
 const RANGE_OPTIONS = RANGE_KEYS.map((value) => ({ value, label: value }));
 const RANGE_WORDS: Record<RangeKey, string> = {
@@ -44,7 +46,7 @@ export default function ServiceView({ id }: { id: string }) {
     if (error) {
       const missing = error.status === 404;
       return (
-        <Shell>
+        <Shell id={id}>
           <div className="py-24 text-center">
             <p className="text-base font-medium">{missing ? "This service does not exist" : "The service could not be loaded"}</p>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -60,7 +62,7 @@ export default function ServiceView({ id }: { id: string }) {
       );
     }
     return (
-      <Shell>
+      <Shell id={id}>
         <ViewSkeleton />
       </Shell>
     );
@@ -73,7 +75,8 @@ export default function ServiceView({ id }: { id: string }) {
   const shownChecks = allChecks ? checks : checks.slice(0, 12);
 
   return (
-    <Shell>
+    <Shell id={id}>
+      <section id="overview" data-outline="Overview">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
         <div className="min-w-0">
           <h1 className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
@@ -138,6 +141,8 @@ export default function ServiceView({ id }: { id: string }) {
             : ""}
       </p>
 
+      <SitePreview id={service.id} url={service.url} />
+
       <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
         <Figure label="Uptime, 24 hours" value={formatPercent(service.uptime.d1)} />
         <Figure label="7 days" value={formatPercent(service.uptime.d7)} />
@@ -146,6 +151,7 @@ export default function ServiceView({ id }: { id: string }) {
         <Figure label="Response, 24 hours" value={formatMs(service.avgResponseMs)} />
         <Figure label="Incidents, 30 days" value={String(service.incidents30d)} />
       </dl>
+      </section>
 
       <Section title="History">
         <UptimeBars days={service.days} caption={service.uptime.d90 === null ? "" : `${formatPercent(service.uptime.d90)} uptime`} />
@@ -248,7 +254,7 @@ export default function ServiceView({ id }: { id: string }) {
   );
 }
 
-function Shell({ children }: { children: React.ReactNode }) {
+function Shell({ id, children }: { id: string; children: React.ReactNode }) {
   return (
     <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-6 sm:px-6 sm:pt-8">
       <Link
@@ -259,13 +265,15 @@ function Shell({ children }: { children: React.ReactNode }) {
         Services
       </Link>
       {children}
+      <ServiceIndex currentId={id} />
+      <PageOutline />
     </main>
   );
 }
 
 function Section({ title, note, aside, children }: { title: string; note?: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="mt-10">
+    <section className="mt-10 scroll-mt-24" id={title.toLowerCase().replace(/\s+/g, "-")} data-outline={title}>
       <div className="mb-4 flex min-h-8 items-center justify-between gap-4">
         <h2 className="text-base font-semibold">
           {title}
