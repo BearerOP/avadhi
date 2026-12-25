@@ -155,3 +155,22 @@ dialog.av-dialog[open]::backdrop {
     transition: opacity 120ms linear, overlay 120ms allow-discrete, display 120ms allow-discrete;
   }
 }
+
+/* Hero entrance: each piece rises out of a blur; the delay is set per element. */
+@keyframes av-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    filter: blur(8px);
+  }
+}
+
+.av-enter {
+  animation: av-enter 800ms cubic-bezier(0.25, 0.46, 0.45, 0.94) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-enter {
+    animation: none;
+  }
+}

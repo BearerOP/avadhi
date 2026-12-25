@@ -25,11 +25,16 @@ export default function Navbar() {
       : pathname.startsWith(href);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border/70 bg-[color-mix(in_oklab,var(--page)_82%,transparent)] backdrop-blur-md">
-      <nav className="mx-auto flex h-14 w-full max-w-5xl items-center gap-1 px-4 sm:px-6" aria-label="Main">
+    // A floating glass bar. The header keeps its old height (3.5rem and 1px) and lets clicks
+    // through around the bar, so pages scroll under it and the landing hero can sit behind it.
+    <header className="pointer-events-none sticky top-0 z-40 mx-auto h-[calc(3.5rem+1px)] w-full max-w-5xl px-2 pt-2 sm:px-3">
+      <nav
+        className="pointer-events-auto flex h-12 w-full items-center gap-1 rounded-2xl border border-border/70 bg-[color-mix(in_oklab,var(--page)_72%,transparent)] px-2 shadow-[inset_0_1px_0_rgb(255_255_255/0.07),0_1px_2px_rgb(0_0_0/0.06),0_12px_28px_-14px_rgb(0_0_0/0.3)] backdrop-blur-xl backdrop-saturate-150 sm:px-3"
+        aria-label="Main"
+      >
         <Link
           href="/"
-          className="mr-1 flex shrink-0 items-center gap-2 sm:mr-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
+          className="mr-1 flex shrink-0 items-center gap-2 px-2 sm:mr-2 sm:px-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
         >
           <Logo className="size-6" />
           <span className="text-[15px] font-semibold tracking-tight text-foreground max-[440px]:sr-only">Avadhi</span>
@@ -41,13 +46,13 @@ export default function Navbar() {
               key={link.href}
               href={link.href}
               aria-current={isActive(link.href) ? "page" : undefined}
-              className="whitespace-nowrap rounded-md px-2 py-1.5 text-sm sm:px-2.5 text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+              className="whitespace-nowrap rounded-lg px-2 py-1.5 text-sm sm:px-3 text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 aria-[current=page]:bg-foreground/[0.07] aria-[current=page]:font-medium aria-[current=page]:text-foreground"
             >
               {link.label}
             </Link>
           ))}
 
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex items-center gap-1.5 pr-0.5">
           <ThemeToggle />
           {/* The slot keeps its width while the session is checked, so the
               toggle beside it does not jump when the answer arrives. */}

@@ -1,0 +1,61 @@
+/*
+ * Avadhi's look for the stageshow kit: its tokens mapped to the kit's, once,
+ * for every stage on the site. Colours come from globals.css, so they follow
+ * the .dark class by themselves; only the kit's own greys and shadows are
+ * restated for dark here.
+ */
+.av-look .ss-stage {
+  --ss-font: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
+  --ss-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --ss-canvas: var(--page);
+  --ss-surface: var(--surface);
+  --ss-chrome: var(--surface);
+  --ss-raised: var(--surface);
+  --ss-well: var(--page);
+
+  --ss-line: var(--border);
+  --ss-text-strong: var(--foreground);
+  --ss-text: var(--muted-foreground);
+  --ss-text-faint: color-mix(in oklab, var(--muted-foreground) 72%, var(--surface));
+
+  --ss-accent: var(--brand);
+  --ss-accent-2: var(--brand-strong);
+  --ss-accent-soft: color-mix(in oklab, var(--brand) 14%, transparent);
+  --ss-accent-text: var(--brand-strong);
+
+  /* The state of a service is the product's own status colour. */
+  --ss-success: var(--state-up);
+  --ss-success-soft: color-mix(in oklab, var(--state-up) 14%, transparent);
+  --ss-success-text: var(--brand-strong);
+  --ss-danger: var(--state-down);
+  --ss-danger-soft: color-mix(in oklab, var(--state-down) 12%, transparent);
+  --ss-warning: var(--state-minor);
+
+  --ss-radius-sm: 6px;
+  --ss-radius-md: 8px;
+  --ss-radius-lg: 12px;
+  --ss-radius-window: 14px;
+
+  color: var(--foreground);
+}
+
+.dark .av-look .ss-stage {
+  --ss-ink-1: rgba(255, 255, 255, 0.05);
+  --ss-ink-2: rgba(255, 255, 255, 0.07);
+  --ss-ink-3: rgba(255, 255, 255, 0.1);
+  --ss-fill: #2c2c2c;
+  --ss-ink-4: rgba(255, 255, 255, 0.13);
+  --ss-ink-5: rgba(255, 255, 255, 0.2);
+  --ss-line-faint: rgba(255, 255, 255, 0.05);
+  --ss-icon: #9a9a9a;
+  --ss-icon-faint: #4a4a4a;
+  --ss-success-text: var(--brand);
+  --ss-danger-text: #f87171;
+  --ss-accent-text: var(--brand);
+
+  --ss-shadow-window: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 4px 16px rgba(0, 0, 0, 0.4);
+  --ss-shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --ss-shadow-hero: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 30px 60px -12px rgba(0, 0, 0, 0.6);
+  --ss-shadow-ground: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 24px 48px -24px rgba(0, 0, 0, 0.6);
+}

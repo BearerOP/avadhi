@@ -1,0 +1,501 @@
+/* The five-tile grid on the landing page. Every rule nests under
+   .avadhi-bento; the look (tokens) is in look.css. */
+.avadhi-bento {
+  --pad: 28px;
+  --gap: 14px;
+  container-type: inline-size;
+
+  & .ab-grid {
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 380px 400px 330px 330px 290px;
+    grid-template-areas: "hero" "alert" "checks" "incident" "page";
+  }
+
+  @container (min-width: 600px) {
+    & .ab-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: 430px 400px 330px;
+      grid-template-areas: "hero hero" "alert checks" "incident page";
+    }
+  }
+
+  @container (min-width: 900px) {
+    & .ab-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-rows: 430px 330px;
+      grid-template-areas: "hero hero alert" "checks incident page";
+    }
+  }
+
+  @container (max-width: 599px) {
+    & .ab-grid {
+      --pad: 22px;
+    }
+  }
+
+  /* ---- The tile: one frame for all five ---- */
+
+  & .ab-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: var(--surface);
+  }
+
+  & .ab-tile--hero { grid-area: hero; }
+  & .ab-tile--alert { grid-area: alert; }
+  & .ab-tile--checks { grid-area: checks; }
+  & .ab-tile--incident { grid-area: incident; }
+  & .ab-tile--page { grid-area: page; }
+
+  /* Run-in copy: a bold lead and its grey continuation at one size */
+  & .ab-copy {
+    flex: none;
+    max-width: 440px;
+    margin: 0;
+    padding: 24px var(--pad) 0;
+    font-size: 17px;
+    line-height: 24px;
+    letter-spacing: -0.012em;
+    color: var(--muted-foreground);
+    text-wrap: pretty;
+  }
+
+  & .ab-copy b {
+    font-weight: 600;
+    color: var(--foreground);
+  }
+
+  /* The picture takes what the copy leaves, and its Stage is measured to it */
+  & .ab-picture {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    margin-top: 18px;
+    visibility: hidden;
+  }
+
+  & .ab-picture[data-ready] {
+    visibility: visible;
+  }
+
+  & .ab-stage {
+    position: absolute;
+    inset: 0;
+  }
+
+  & .ab-stage .ss-stage {
+    overflow: hidden;
+    background: transparent;
+  }
+
+  /* ---- Shared marks ---- */
+
+  & .ab-dot {
+    position: relative;
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--state-up);
+    transition: background-color 0.2s ease;
+  }
+
+  & .ab-dot[data-state="down"] {
+    background: var(--state-down);
+  }
+
+  /* A check in flight: one ring leaves the dot */
+  & .ab-dot[data-checking]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: inherit;
+    animation: ab-ping 0.7s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  /* One bar per day, in the product's own state colours */
+  & .ab-days {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    width: 100%;
+    height: 18px;
+  }
+
+  & .ab-days i {
+    flex: 1;
+    min-width: 0;
+    border-radius: 1.5px;
+    background: var(--state-up);
+  }
+
+  & .ab-days i[data-day="minor"] { background: var(--state-minor); }
+  & .ab-days i[data-day="partial"] { background: var(--state-partial); }
+  & .ab-days i[data-day="down"] { background: var(--state-down); }
+
+  /* ---- Dashboard (hero) ---- */
+
+  & .ab-window {
+    position: absolute;
+    top: 14px;
+    left: var(--pad);
+    width: calc(100% - 2 * var(--pad));
+    height: 460px;
+    box-shadow: var(--ss-shadow-hero);
+  }
+
+  & .ab-board {
+    padding: 0 16px;
+  }
+
+  & .ab-summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 46px;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--ss-text);
+  }
+
+  & .ab-list {
+    border: 1px solid var(--ss-line);
+    border-radius: 12px;
+    background: var(--ss-surface);
+  }
+
+  & .ab-row {
+    display: grid;
+    grid-template-columns: 178px minmax(0, 1fr) 62px 62px;
+    align-items: center;
+    gap: 18px;
+    height: 46px;
+    padding: 0 16px;
+  }
+
+  & .ab-row + .ab-row {
+    border-top: 1px solid var(--ss-line);
+  }
+
+  & .ab-row--head {
+    height: 34px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ss-text);
+  }
+
+  & .ab-name {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  & .ab-name-text {
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 18px;
+    color: var(--ss-text-strong);
+  }
+
+  & .ab-down {
+    font-size: 11px;
+    opacity: 0;
+    transform: translateX(-4px);
+    transition: opacity 0.2s ease, transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+  }
+
+  & .ab-down[data-on] {
+    opacity: 1;
+    transform: none;
+  }
+
+  & .ab-col-days {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  & .ab-col-uptime,
+  & .ab-col-ms {
+    justify-self: end;
+    text-align: right;
+  }
+
+  & .ab-figure {
+    font-family: var(--ss-mono);
+    font-size: 12.5px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--ss-text-strong);
+  }
+
+  & .ab-figure--quiet {
+    color: var(--ss-text);
+  }
+
+  /* A narrow tile keeps the name and the figure that moves */
+  & [data-narrow] .ab-row--head {
+    display: none;
+  }
+
+  & [data-narrow] .ab-row--head + .ab-row {
+    border-top: 0;
+  }
+
+  & [data-narrow] .ab-board {
+    padding: 0 12px;
+  }
+
+  & [data-narrow] .ab-row {
+    grid-template-columns: minmax(0, 1fr) 62px;
+    gap: 12px;
+    padding: 0 14px;
+  }
+
+  & [data-narrow] .ab-col-days,
+  & [data-narrow] .ab-col-uptime {
+    display: none;
+  }
+
+  /* ---- Alerts (object) ---- */
+
+  & .ab-phone {
+    position: absolute;
+    top: 6px;
+  }
+
+  & .ab-mark {
+    width: 22px;
+    height: 22px;
+  }
+
+  & .ab-phone .ss-notification__icon {
+    background: #0b0b0b;
+  }
+
+  /* ---- Checks (component) ---- */
+
+  & .ab-log {
+    position: absolute;
+    top: 4px;
+    left: var(--pad);
+    width: calc(100% - 2 * var(--pad));
+    height: 520px;
+    box-sizing: border-box;
+    padding: 0 16px;
+    border-radius: 14px;
+    background: var(--ss-canvas);
+    box-shadow: 0 0 0 1px var(--ss-line);
+  }
+
+  & .ab-log-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+  }
+
+  & .ab-log-url {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    color: var(--ss-text-strong);
+  }
+
+  & .ab-line {
+    display: grid;
+    grid-template-columns: 44px auto minmax(0, 1fr);
+    align-items: center;
+    gap: 14px;
+    height: 36px;
+    border-top: 1px solid var(--ss-line);
+    font-family: var(--ss-mono);
+    font-size: 12.5px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+    /* Carried down by the new line: a layer of its own keeps its text still */
+    will-change: transform;
+  }
+
+  & .ab-line-at {
+    color: var(--ss-text);
+  }
+
+  & .ab-line-ms {
+    justify-self: end;
+    color: var(--ss-text-strong);
+  }
+
+  & .ab-code {
+    font-family: var(--ss-mono);
+    font-size: 11.5px;
+  }
+
+  /* ---- Incidents (component) ---- */
+
+  & .ab-incident {
+    position: absolute;
+    top: 4px;
+    left: var(--pad);
+    width: calc(100% - 2 * var(--pad));
+    height: 520px;
+    box-sizing: border-box;
+    padding: 16px;
+    border-radius: 14px;
+    background: var(--ss-canvas);
+    box-shadow: 0 0 0 1px var(--ss-line);
+  }
+
+  & .ab-incident-top {
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  & .ab-incident-name {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 22px;
+    color: var(--ss-text-strong);
+  }
+
+  & .ab-pill {
+    font-size: 12px;
+  }
+
+  & .ab-incident-cause {
+    display: block;
+    margin-top: 3px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--ss-text);
+  }
+
+  & .ab-incident-facts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--ss-line);
+  }
+
+  & .ab-fact {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  & .ab-fact-label {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ss-text);
+  }
+
+  & .ab-fact-value {
+    font-family: var(--ss-mono);
+    font-size: 15px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--ss-text-strong);
+  }
+
+  & .ab-incident-rest {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--ss-line);
+  }
+
+  /* ---- Status page (stat) ---- */
+
+  & .ab-stat {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 4px var(--pad) var(--pad);
+    box-sizing: border-box;
+  }
+
+  & .ab-stat-number {
+    font-size: 60px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--ss-text-strong);
+  }
+
+  & .ab-stat-label {
+    display: block;
+    margin-top: 10px;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    color: var(--ss-accent-text);
+  }
+
+  & .ab-days--tall {
+    height: 40px;
+    margin-top: auto;
+  }
+
+  /* Before its beat the history is empty; the days fill in from the oldest */
+  & .ab-days--tall i {
+    transition: background-color 0.25s ease;
+  }
+
+  & .ab-days--tall:not([data-on]) i {
+    background: var(--state-nodata);
+  }
+}
+
+/* The tile's button floats over the foot of its picture, which fades under it. */
+.avadhi-bento .ab-act {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  padding: 44px var(--pad) 16px;
+  background: linear-gradient(to top, var(--surface) 30%, transparent);
+  pointer-events: none;
+}
+
+.avadhi-bento .ab-act > * {
+  pointer-events: auto;
+}
+
+/* Pointing at a day lifts it out of the row. */
+.avadhi-bento .ab-days--tall[data-on]:hover i:not(:hover) {
+  opacity: 0.4;
+}
+
+.avadhi-bento .ab-stat-label[data-day="minor"] { color: var(--state-minor); }
+.avadhi-bento .ab-stat-label[data-day="partial"] { color: var(--state-partial); }
+.avadhi-bento .ab-stat-label[data-day="down"] { color: var(--state-down); }
+
+@keyframes ab-ping {
+  0% { transform: scale(1); opacity: 0.6; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
