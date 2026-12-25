@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
+import { Bell, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useNow, useOverview } from "../../lib/use-data";
 import { formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
@@ -11,6 +11,7 @@ import { ApiError, send } from "../../lib/api";
 import Dialog from "../ui/Dialog";
 import { Field } from "../ui/controls";
 import ConfirmDialog from "./ConfirmDialog";
+import EscalationDialog from "./EscalationDialog";
 import { StatusDot } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import { button } from "../ui/styles";
@@ -29,6 +30,7 @@ export default function ServiceList() {
   const [adding, setAdding] = useState<boolean | string>(false);
   const [renaming, setRenaming] = useState<ProjectGroup | null>(null);
   const [removing, setRemoving] = useState<ProjectGroup | null>(null);
+  const [alerts, setAlerts] = useState<string | null>(null);
 
   const services = data?.services;
   const down = services?.filter((service) => service.status === "down") ?? [];
@@ -106,6 +108,7 @@ export default function ServiceList() {
                   key={group.project.id}
                   group={group}
                   onAdd={() => setAdding(group.project.id)}
+                  onAlerts={() => setAlerts(group.project.id)}
                   onRename={() => setRenaming(group)}
                   onRemove={() => setRemoving(group)}
                 />
@@ -128,6 +131,7 @@ export default function ServiceList() {
         onSaved={() => mutate()}
         projectId={typeof adding === "string" ? adding : undefined}
       />
+      <EscalationDialog projectId={alerts} onClose={() => setAlerts(null)} />
       <RenameProject group={renaming} onClose={() => setRenaming(null)} onSaved={() => mutate()} />
       <ConfirmDialog
         open={removing !== null}
@@ -150,7 +154,7 @@ const ICON_BUTTON =
   "grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 [&_svg]:size-4";
 
 /** A project and its services: one heading with the worst state, then a row each. */
-function ProjectRows({ group, onAdd, onRename, onRemove }: { group: ProjectGroup; onAdd: () => void; onRename: () => void; onRemove: () => void }) {
+function ProjectRows({ group, onAdd, onAlerts, onRename, onRemove }: { group: ProjectGroup; onAdd: () => void; onAlerts: () => void; onRename: () => void; onRemove: () => void }) {
   const { project, services } = group;
   const down = services.filter((service) => service.status === "down").length;
   const state = down ? "down" : services.every((service) => service.status === "pending") ? "pending" : "up";
@@ -168,6 +172,9 @@ function ProjectRows({ group, onAdd, onRename, onRemove }: { group: ProjectGroup
         <div className="ml-auto flex shrink-0 items-center">
           <button type="button" className={ICON_BUTTON} onClick={onAdd} aria-label={`Add a service to ${project.name}`} title="Add a service">
             <Plus />
+          </button>
+          <button type="button" className={ICON_BUTTON} onClick={onAlerts} aria-label={`Alerts for ${project.name}`} title="Alerts and escalation">
+            <Bell />
           </button>
           <button type="button" className={ICON_BUTTON} onClick={onRename} aria-label={`Rename ${project.name}`} title="Rename">
             <Pencil />

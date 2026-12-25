@@ -6,7 +6,7 @@
 // that pushes the face down onto the lip. The lip is a shadow, so pressing
 // moves nothing around the button.
 const base =
-  "relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-4 text-sm font-medium outline-none transition-[translate,box-shadow,background-color,color,filter] duration-100 ease-out focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--page)] active:translate-y-[2px] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-4 [&_svg]:shrink-0";
+  "relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-4 text-sm font-medium outline-none transition-[translate,box-shadow,background-color,color,filter] duration-100 ease-out focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--page)] active:translate-y-[2px] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-4 [&_svg]:shrink-0";
 
 // Each class is written out in full: Tailwind only generates classes it can
 // read as whole strings in the source, so they cannot be assembled from parts.

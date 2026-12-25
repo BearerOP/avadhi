@@ -45,5 +45,5 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body?.data as T;
 }
 
-export const send = <T,>(method: "POST" | "PATCH" | "DELETE", path: string, data?: unknown) =>
+export const send = <T,>(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, data?: unknown) =>
   api<T>(path, { method, body: data === undefined ? undefined : JSON.stringify(data) });

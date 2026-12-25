@@ -5,8 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { toast } from "sonner";
-import { ArrowLeft, Download, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import { useNow, useOverview, useServiceDetail } from "../../lib/use-data";
+import { ArrowLeft, Bell, Download, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { useApi, useNow, useOverview, useServiceDetail } from "../../lib/use-data";
+import EscalationDialog from "./EscalationDialog";
 import { send } from "../../lib/api";
 import { formatDateTime, formatDuration, formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { RANGE_KEYS, type CheckRow, type Incident, type RangeKey } from "../../lib/types";
@@ -37,6 +38,9 @@ export default function ServiceView({ id }: { id: string }) {
   const now = useNow();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [alerts, setAlerts] = useState(false);
+  // The stored incident: who has been told so far, and whether someone is on it.
+  const alerting = useApi<OpenIncident>(`/website/${id}/incident`, { refreshInterval: 30_000 });
   const [allChecks, setAllChecks] = useState(false);
 
   // Everything that lists services is refreshed after a change to one.
@@ -118,6 +122,11 @@ export default function ServiceView({ id }: { id: string }) {
           <IconButton label="Download the recent checks as CSV" onClick={() => downloadCsv(service.name, checks)} disabled={!checks.length}>
             <Download />
           </IconButton>
+          {service.projectId && (
+            <IconButton label="Alerts and escalation" onClick={() => setAlerts(true)}>
+              <Bell />
+            </IconButton>
+          )}
           <IconButton label="Edit" onClick={() => setEditing(true)}>
             <Pencil />
           </IconButton>
@@ -148,6 +157,35 @@ export default function ServiceView({ id }: { id: string }) {
             ? ` · checked ${timeAgo(service.lastCheckedAt, now)}`
             : ""}
       </p>
+
+      {service.status === "down" && alerting.data?.open && (
+        <div className="mt-2 flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-border bg-surface px-4 py-2 text-sm">
+          <p className="text-muted-foreground">
+            <span className="font-medium text-foreground">
+              Level {Math.max(1, alerting.data.open.level)} of {Math.max(alerting.data.levels, alerting.data.open.level)}
+            </span>
+            {` · ${alerting.data.open.notified} ${alerting.data.open.notified === 1 ? "address" : "addresses"} told`}
+            {alerting.data.open.acknowledgedAt && now ? ` · acknowledged ${timeAgo(alerting.data.open.acknowledgedAt, now)}` : ""}
+          </p>
+          {!alerting.data.open.acknowledgedAt && (
+            <button
+              type="button"
+              className={`${button.secondary} h-8 px-3.5`}
+              onClick={async () => {
+                try {
+                  await send("POST", `/incident/${alerting.data!.open!.id}/ack`);
+                  toast.success("Acknowledged. It will not be escalated further.");
+                  await alerting.mutate();
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
+                }
+              }}
+            >
+              Acknowledge
+            </button>
+          )}
+        </div>
+      )}
 
       <SitePreview id={service.id} url={service.url} />
 
@@ -245,6 +283,7 @@ export default function ServiceView({ id }: { id: string }) {
         onSaved={refreshLists}
         service={{ id: service.id, name: service.name, url: service.url, projectId: service.projectId }}
       />
+      <EscalationDialog projectId={alerts ? service.projectId : null} onClose={() => setAlerts(false)} />
       <ConfirmDialog
         open={deleting}
         onClose={() => setDeleting(false)}
@@ -301,6 +340,11 @@ function Figure({ label, value, small = false }: { label: string; value: string;
       <dd className={`mt-0.5 font-mono tabular-nums text-foreground ${small ? "text-sm" : "text-xl font-medium tracking-tight"}`}>{value}</dd>
     </div>
   );
+}
+
+interface OpenIncident {
+  levels: number;
+  open: { id: string; startedAt: string; acknowledgedAt: string | null; level: number; notified: number } | null;
 }
 
 function IconButton({ label, children, ...props }: { label: string; children: React.ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
