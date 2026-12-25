@@ -38,6 +38,12 @@ async function take(orgId: string, urgent: boolean): Promise<boolean> {
   return taken > 0;
 }
 
+/** Puts one back that could not be sent, so trying again for hours does not use up the day. */
+export const returnMail = (orgId: string) =>
+  prismaClient.mailCount
+    .updateMany({ where: { org_id: orgId, day: today(), sent: { gt: 0 } }, data: { sent: { decrement: 1 } } })
+    .catch((error) => console.error("Uncounting an email failed:", error));
+
 export async function mailsToday(orgId: string) {
   const row = await prismaClient.mailCount.findUnique({ where: { org_id_day: { org_id: orgId, day: today() } } });
   return row?.sent ?? 0;

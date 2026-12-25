@@ -26,6 +26,10 @@ const sendThroughRelay = async (relayUrl: string, mail: Mail) => {
 const sendThroughSmtp = async (mail: Mail) => {
   const transporter = nodemailer.createTransport({
     service: "gmail",
+    // Its own waits are minutes long, and a message is taken for lost before that.
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
     auth: {
       user: process.env.SMTP_EMAIL || "",
       pass: process.env.SMTP_PASSWORD || "",

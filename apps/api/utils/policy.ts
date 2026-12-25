@@ -58,7 +58,8 @@ export const alertContext = {
   id: true,
   name: true,
   url: true,
-  project: { select: { id: true, name: true, ...policyColumns, team: { select: teamContext } } },
+  pausedAt: true,
+  project: { select: { id: true, name: true, pausedAt: true, ...policyColumns, team: { select: teamContext } } },
 } satisfies Prisma.WebsiteSelect;
 
 export type TeamContext = Prisma.TeamGetPayload<{ select: typeof teamContext }>;
@@ -76,6 +77,25 @@ export function savedPolicy(owner: Saved | null | undefined): Policy | null {
 }
 
 export const policyFor = (project: AlertContext["project"]): Policy => savedPolicy(project) ?? savedPolicy(project?.team) ?? DEFAULT_POLICY;
+
+/** The levels an incident climbs: the ones it opened with, or today's for one from before they were kept. */
+export const policyOf = (incident: { policy: Prisma.JsonValue }, project: AlertContext["project"]): Policy => (incident.policy as unknown as Policy | null) ?? policyFor(project);
+
+/**
+ * The levels as an incident keeps them. A typed address of someone who can see
+ * the team is kept as that person, so it ends with their place in it; the
+ * addresses that are left are from outside and stay good.
+ */
+export function policyToKeep(project: AlertContext["project"]): Policy {
+  const policy = policyFor(project);
+  const people = project?.team ? canSee(project.team) : [];
+  const steps = policy.steps.map((step) => {
+    const typed = people.filter((member) => step.emails.includes(member.user.email.toLowerCase())).map((member) => member.user);
+    const known = typed.map((user) => user.email.toLowerCase());
+    return { ...step, users: [...new Set([...step.users, ...typed.map((user) => user.id)])], emails: step.emails.filter((email) => !known.includes(email)) };
+  });
+  return { ...policy, steps };
+}
 
 export interface Level extends Step {
   /** Counts on through the rounds, so it only ever rises during an incident. */
@@ -109,9 +129,22 @@ function unique(targets: Target[]): Target[] {
   return [...all.filter((target) => target.kind === "person").slice(0, MAX_PEOPLE), ...all.filter((target) => target.kind === "channel")];
 }
 
+/** Who can see a team: its members, and whoever runs the organization. Only they can be named on a level. */
+export const canSee = (team: TeamContext) => team.organization.members.filter((member) => member.role !== "MEMBER" || team.members.some((entry) => entry.user.id === member.user.id));
+
+/** Whoever was told, and has left the team or was removed from it since. */
+export function isGone(row: { email: string | null; channel_id: string | null }, incident: { policy: Prisma.JsonValue; Website: Pick<AlertContext, "project"> }): boolean {
+  // From before levels were kept: who came from outside is not known.
+  if (incident.policy === null) return false;
+  const { project } = incident.Website;
+  if (!row.email) return !project?.team?.channels.some((channel) => channel.id === row.channel_id);
+  if (policyOf(incident, project).steps.some((step) => step.emails.includes(row.email!))) return false;
+  return !project?.team || !canSee(project.team).some((member) => member.user.email.toLowerCase() === row.email);
+}
+
 /** Who a level is, right now. People and channels that are gone are left out. */
 export function resolveStep(step: Step, team: TeamContext | null | undefined): Target[] {
-  const people = team?.organization.members ?? [];
+  const people = team ? canSee(team) : [];
   return unique([
     ...step.users.flatMap((id) => people.filter((member) => member.user.id === id).map((member) => asPerson(member.user))),
     ...(team?.members ?? []).filter((member) => step.roles.includes(member.role)).map((member) => asPerson(member.user)),
@@ -128,6 +161,10 @@ export function wholeTeam(team: TeamContext | null | undefined): Target[] {
   const owners = (team?.organization.members ?? []).filter((member) => member.role === "OWNER");
   return unique((team?.members.length ? team.members : owners).map((member) => asPerson(member.user)));
 }
+
+/** Whoever runs the organization, for when nobody in the team can take it. */
+export const managers = (team: TeamContext | null | undefined): Target[] =>
+  unique((team?.organization.members ?? []).filter((member) => member.role !== "MEMBER").map((member) => asPerson(member.user)));
 
 /** The levels as a person reads them: when, and who by name. */
 export const describeLevels = (policy: Policy, team: TeamContext | null | undefined) => {
@@ -152,6 +189,7 @@ export function readPolicy(input: any, team: TeamContext): Policy {
   if (!Number.isInteger(repeats) || repeats < 0 || repeats > MAX_REPEATS) throw new HttpError(400, `The levels can start again up to ${MAX_REPEATS} times`);
   if (!Number.isInteger(repeatAfter) || repeatAfter < 5 || repeatAfter > MAX_WAIT_MINUTES) throw new HttpError(400, "The wait before starting again must be between 5 minutes and a day");
 
+  const people = canSee(team);
   let previous = -1;
   const cleaned = steps.map((entry: any, index): Step => {
     const level = `Level ${index + 1}`;
@@ -173,7 +211,7 @@ export function readPolicy(input: any, team: TeamContext): Policy {
     const bad = step.emails.find((email) => email.length > 254 || !ADDRESS.test(email));
     if (bad) throw new HttpError(400, `${level}: "${bad.slice(0, 60)}" is not an email address`);
     if (step.roles.some((role) => !ROLES.includes(role))) throw new HttpError(400, `${level}: choose a role from the list`);
-    if (step.users.some((id) => !team.organization.members.some((member) => member.user.id === id))) throw new HttpError(400, `${level}: someone is not in this organization any more`);
+    if (step.users.some((id) => !people.some((member) => member.user.id === id))) throw new HttpError(400, `${level}: someone is not in this team any more`);
     if (step.channels.some((id) => !team.channels.some((channel) => channel.id === id))) throw new HttpError(400, `${level}: a channel was removed. Choose another.`);
     return step;
   });

@@ -28,8 +28,9 @@ export async function warnCertificates(now = new Date()) {
     if (claimed.count === 0 || !team) continue;
 
     const [level] = policyFor(website.project).steps;
-    const targets = level ? resolveStep(level, team) : [];
-    const failed = await tell(team.organization.id, targets.length > 0 ? targets : wholeTeam(team), {
+    const named = level ? resolveStep(level, team) : [];
+    const targets = named.length > 0 ? named : wholeTeam(team);
+    const failed = await tell(team.organization.id, targets, {
       kind: "certificate",
       org: team.organization.slug,
       monitor: { id: website.id, name: website.name, url: website.url, project: website.project!.name },
@@ -37,5 +38,7 @@ export async function warnCertificates(now = new Date()) {
       certExpiresAt: certExpiresAt!,
     });
     if (failed.length > 0) console.error(`Certificate warning for ${website.id}: ${failed.length} could not be told`);
+    // It reached nobody: the next run tries again.
+    if (failed.length > 0 && failed.length === targets.length) await prismaClient.website.updateMany({ where: { id: website.id, certWarned: days }, data: { certWarned } });
   }
 }

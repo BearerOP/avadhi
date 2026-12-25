@@ -15,7 +15,7 @@ export const webOrigin = () => {
 };
 
 export interface Notice {
-  /** `down` first, `still` for every later level, `everyone` when nobody on the levels can take it. */
+  /** `down` first, `still` for every later level, `everyone` when nobody on the levels can take it. The first message of all is always `down`. */
   kind: "down" | "still" | "everyone" | "acknowledged" | "up" | "closed" | "test-over" | "certificate";
   org: string;
   monitor: { id: string; name: string; url: string; project: string | null };
@@ -60,7 +60,7 @@ function words({ kind, monitor, incident, at, actor, certExpiresAt }: Notice): {
     case "still":
       return say("Still down", "down", `Still down: ${name}`, `${name} is still down`, [cause, `Nobody has acknowledged this after ${length}, so you are told now.`], true);
     case "everyone":
-      return say("Still down", "down", `Needs someone: ${name}`, `${name} needs someone`, [cause, "Nobody on the alert levels is available, so the whole team is told."], true);
+      return say("Still down", "down", `Needs someone: ${name}`, `${name} needs someone`, [cause, "Nobody on the alert levels is available. Can you take it?"], true);
     case "acknowledged":
       return say("Acknowledged", "warn", `Acknowledged: ${name}`, `${actor} is on it`, [`${name} is still down. It will not be escalated further.`]);
     case "up":

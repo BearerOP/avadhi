@@ -5,7 +5,7 @@ import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, type TeamAction } from "../../utils/access";
 import { HttpError, handle } from "../../utils/http";
 import { acknowledge, note, reportDown, reportUp, resolve, stepAside } from "../../utils/escalation";
-import { alertContext, levelsOf, policyFor, resolveStep } from "../../utils/policy";
+import { alertContext, isGone, levelsOf, policyOf, resolveStep } from "../../utils/policy";
 
 const incidentsRouter = Router();
 
@@ -42,9 +42,13 @@ incidentsRouter.post("/report", async (req, res) => {
 // The page an alert leads to. The token in the link is the only proof needed,
 // so whoever was alerted can act without an account, and is known by it.
 async function byToken(token: string) {
-  const include = { Website: { select: { id: true, name: true, project: { select: { team: { select: { organization: { select: { slug: true, members: { select: { user: { select: { email: true } } } } } } } } } } } } } as const;
+  const include = { Website: { select: alertContext } } as const;
   const recipient = await prismaClient.incidentRecipient.findUnique({ where: { token }, include: { incident: { include } } });
-  if (recipient) return { incident: recipient.incident, recipient };
+  if (recipient) {
+    // A link ends with its reader's place in the team.
+    if (recipient.email && isGone(recipient, recipient.incident)) throw new HttpError(404, "This link was for someone in the team, and you are not in it any more");
+    return { incident: recipient.incident, recipient };
+  }
   // Links from before everyone had their own.
   const incident = await prismaClient.incident.findUnique({ where: { ackToken: token }, include });
   if (!incident) throw new HttpError(404, "This link does not match an incident");
@@ -87,7 +91,7 @@ incidentsRouter.post(
       if (!recipient?.email) throw new HttpError(400, "This link belongs to a channel. Use the one in your own email.");
       await stepAside(recipient.id);
     } else {
-      await acknowledge(incident.id, recipient?.name ?? "Someone with the alert");
+      await acknowledge(incident.id, recipient?.name ?? "Someone with the alert", recipient?.id);
     }
     return publicView(token);
   })
@@ -138,6 +142,7 @@ async function incidentFor(req: Request, action: TeamAction) {
   const team = access.team(incident?.Website.project?.team?.id, action, "Incident");
   return { access, team, incident: incident! };
 }
+const recipientOf = <T extends { email: string | null }>(incident: { recipients: T[] }, req: Request) => incident.recipients.find((recipient) => recipient.email === req.user.email?.toLowerCase());
 const nameOf = (req: Request): string => req.user.name || req.user.email;
 
 incidentsRouter.get(
@@ -146,9 +151,9 @@ incidentsRouter.get(
     const { access, team, incident } = await incidentFor(req, "team.view");
     const events = await prismaClient.incidentEvent.findMany({ where: { incident_id: incident.id }, orderBy: { at: "asc" }, take: 500 });
     const { project, ...website } = incident.Website;
-    const policy = policyFor(project);
+    const policy = policyOf(incident, project);
     const next = levelsOf(policy).find((level) => level.level > incident.level);
-    const me = incident.recipients.find((recipient) => recipient.email === req.user.email?.toLowerCase());
+    const me = recipientOf(incident, req);
     const waiting = !incident.resolvedAt && !incident.acknowledgedAt;
 
     // Incidents from before there was a timeline still have a beginning and an end.
@@ -176,7 +181,7 @@ incidentsRouter.get(
       canOperate: access.can(team.id, "team.operate"),
       told: incident.recipients.map((recipient) => ({ name: recipient.name, channel: recipient.channel_id !== null, at: recipient.toldAt.toISOString(), unavailable: recipient.unavailableAt !== null })),
       canStepAside: waiting && Boolean(me) && !me!.unavailableAt,
-      next: waiting && next ? { at: new Date(incident.startedAt.getTime() + next.afterMinutes * 60_000).toISOString(), who: resolveStep(next, project?.team).map((target) => target.name) } : null,
+      next: waiting && next ? { at: new Date(incident.openedAt.getTime() + next.afterMinutes * 60_000).toISOString(), who: resolveStep(next, project?.team).map((target) => target.name) } : null,
       events: line,
     };
   })
@@ -186,7 +191,7 @@ incidentsRouter.post(
   "/:id/ack",
   handle(async (req) => {
     const { incident } = await incidentFor(req, "team.operate");
-    await acknowledge(incident.id, nameOf(req));
+    await acknowledge(incident.id, nameOf(req), recipientOf(incident, req)?.id);
   })
 );
 
@@ -194,7 +199,7 @@ incidentsRouter.post(
   "/:id/unavailable",
   handle(async (req) => {
     const { incident } = await incidentFor(req, "team.view");
-    const me = incident.recipients.find((recipient) => recipient.email === req.user.email?.toLowerCase());
+    const me = recipientOf(incident, req);
     if (!me) throw new HttpError(400, "You were not told about this incident");
     await stepAside(me.id);
   })
