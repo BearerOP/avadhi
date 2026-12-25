@@ -1,16 +1,29 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Button } from "@repo/ui";
 import { X, Github } from "lucide-react";
 import { signIn } from "next-auth/react";
+import { getLastProvider, rememberSignInStarted } from "../../lib/last-provider";
 
 interface SignInModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+// Sits on the button's top edge, so it never competes with the label for
+// width, however narrow the screen.
+function LastUsed() {
+  return (
+    <span className="pointer-events-none absolute -top-2 right-3 rounded-full border border-teal-500/40 bg-background px-2 py-0.5 text-[10px] font-semibold uppercase leading-none tracking-wide text-teal-600 shadow-sm dark:text-teal-400">
+      Last used
+    </span>
+  );
+}
+
 export default function SignInModal({ isOpen, onClose }: SignInModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
+  // Read each time the modal opens. It is only ever open in the browser.
+  const lastProvider = useMemo(() => (isOpen ? getLastProvider() : null), [isOpen]);
 
   // Handle outside click
   useEffect(() => {
@@ -83,11 +96,13 @@ export default function SignInModal({ isOpen, onClose }: SignInModalProps) {
               <div className="flex flex-col gap-3">
                 <Button 
                   variant="outline" 
-                  className="w-full rounded-xl cursor-pointer justify-center gap-2 h-11 border-border hover:bg-teal-950/30  transition-colors duration-150"
+                  className="relative w-full rounded-xl cursor-pointer justify-center gap-2 h-11 border-border hover:bg-teal-950/30  transition-colors duration-150"
                   onClick={() => {
+                    rememberSignInStarted('google');
                     signIn('google', { callbackUrl: '/' });
                   }}
                 >
+                  {lastProvider === 'google' && <LastUsed />}
                   <svg className="w-4 h-4" viewBox="0 0 24 24">
                     <path
                       fill="currentColor"
@@ -111,11 +126,13 @@ export default function SignInModal({ isOpen, onClose }: SignInModalProps) {
 
                 <Button 
                   variant="outline" 
-                  className="w-full rounded-xl justify-center gap-2 h-11 border-border hover:bg-teal-950/30 transition-colors duration-150"
+                  className="relative w-full rounded-xl justify-center gap-2 h-11 border-border hover:bg-teal-950/30 transition-colors duration-150"
                   onClick={() => {
+                    rememberSignInStarted('github');
                     signIn('github', { callbackUrl: '/' });
                   }}
                 >
+                  {lastProvider === 'github' && <LastUsed />}
                   <Github className="w-4 h-4" />
                   Continue with GitHub
                 </Button>
