@@ -4,6 +4,7 @@ import session from "express-session";
 import cors from "cors";
 import v1Router from "./routes/v1/index";
 import 'dotenv/config';
+import { escalateDue } from "./utils/escalation";
 
 declare global {
     namespace Express {
@@ -73,6 +74,21 @@ app.get("/health", (req, res) => {
 });
 
 app.use("/api/v1", v1Router);
+
+// Open incidents that nobody has acknowledged climb their escalation levels.
+// Checked once a minute; a run that is still going is not started again.
+let escalating = false;
+setInterval(async () => {
+  if (escalating) return;
+  escalating = true;
+  try {
+    await escalateDue();
+  } catch (error) {
+    console.error("Escalation run failed:", error);
+  } finally {
+    escalating = false;
+  }
+}, 60_000);
 
 const port = process.env.PORT || 8000;
 

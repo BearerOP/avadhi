@@ -12,40 +12,17 @@ import { xAckBulk, xReadGroup } from "redis-be/client";
 import { prismaClient } from "store/client";
 import axios from "axios";
 
-// Interface for down alert data that matches the API notification endpoint
-interface DownAlertData { 
-  error: string;
-  currentStatus: string;
-  statusCode: number;
-  statusText: string;
-  region: string;
-  website: string;
-  detectedAt: string;
-  serviceName: string;
-  checkName: string;
-  targetUrl: string;
-  environment: string;
-  incidentId: string;
-  userEmail?: string;
-  userId?: string;
-  userName?: string;
-}
-
-// Function to send down alert notification
-async function sendDownAlert(alertData: DownAlertData) {
+// Tells the API what a check found. The API keeps the incidents and sends the
+// alerts; nothing here waits on it, and a failure must not stop the checks.
+async function reportCheck(report: { websiteId: string; event: "down" | "up"; cause?: string; statusCode?: number }) {
   try {
-    const response = await axios.post(`${API_BASE_URL}/api/v1/notify/email`, alertData, {
-      // Nothing waits on this call, so it can outlast a slow mail server.
-      timeout: 30_000,
+    await axios.post(`${API_BASE_URL}/api/v1/incident/report`, report, {
+      // It can outlast a slow mail server.
+      timeout: 45_000,
       headers: { 'x-notify-secret': NOTIFY_SECRET }
     });
-    
-    console.log('Down alert sent successfully:', response.status);
-    return response.data;
   } catch (error: any) {
-    console.error('Failed to send down alert:', error.message);
-    // Don't throw error to avoid breaking worker flow
-    return null;
+    console.error('Reporting a check failed:', error.message);
   }
 }
 
@@ -167,7 +144,10 @@ async function fetchWebsite(url: string, websiteId: string) {
                   }
               })
               console.log(websiteTick,'Tick created in worker');
-      // console.log(url,websiteId,'url and websiteId in fetchWebsite in worker 1');
+
+              // A good check closes an open incident, if there is one.
+              const open = await prismaClient.incident.count({ where: { website_id: websiteId, resolvedAt: null } });
+              if (open > 0) reportCheck({ websiteId, event: "up" });
 
               resolve()
           }, async (error: any) => {
@@ -181,14 +161,6 @@ async function fetchWebsite(url: string, websiteId: string) {
               const statusText = error.response?.statusText || "Internal Server Error";
               const errorMessage = error.message || "Unknown error";
 
-              // Alert when a site goes down, not on every check while it stays down.
-              const previousTick = await prismaClient.websiteTick.findFirst({
-                where: { website_id: websiteId, region_id: REGION_ID },
-                orderBy: { createdAt: "desc" },
-                select: { status: true }
-              });
-              const wentDown = previousTick?.status !== "DOWN";
-              
               // Create website tick record
               const websiteTick = await prismaClient.websiteTick.create({
                   data: {
@@ -204,49 +176,9 @@ async function fetchWebsite(url: string, websiteId: string) {
               console.log(websiteTick,'Tick created in worker');
               // console.log(url,websiteId,'url and websiteId in fetchWebsite in worker 1');
 
-              // Get website details and user email for alert
-              const website = await prismaClient.website.findUnique({
-                where: { id: websiteId },
-                select: { 
-                  name: true, 
-                  url: true,
-                  user: {
-                    select: {
-                      email: true,
-                      id: true,
-                      name: true,
-                    }
-                  }
-                }
-              });
-
-              // Prepare down alert data
-              if (website && wentDown) {
-                const userEmail = website.user?.email;
-                console.log(`Preparing down alert for ${website.name} (${website.url})`);
-                console.log(`User email: ${userEmail || 'Not found - will use fallback'}`);
-                
-                const alertData: DownAlertData = {
-                  error: errorMessage,
-                  currentStatus: "DOWN",
-                  statusCode: statusCode,
-                  statusText: statusText,
-                  region: REGION_ID,
-                  website: website.url,
-                  detectedAt: new Date().toISOString(),
-                  serviceName: website.name,
-                  checkName: "HTTP Health Check",
-                  targetUrl: website.url,
-                  environment: Bun.env.NODE_ENV || "development",
-                  incidentId: `incident-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-                  userEmail: userEmail
-                };
-
-                // Send down alert (non-blocking)
-                sendDownAlert(alertData).catch((alertError: any) => {
-                  console.error('Alert sending failed:', alertError.message);
-                });
-              }
+              // Every failed check is reported; the API opens an incident only
+              // if none is open, alerts its first level and escalates from there.
+              reportCheck({ websiteId, event: "down", cause: error.response ? `HTTP ${statusCode}` : errorMessage, statusCode });
 
               resolve()
           })

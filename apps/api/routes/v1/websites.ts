@@ -315,6 +315,42 @@ websitesRouter.get("/:websiteId/meta", nextAuthSessionAuth, async (req, res) => 
   }
 });
 
+// The stored incident that is open for this service, if any: what the
+// dashboard needs to show who has been told and to acknowledge it.
+websitesRouter.get("/:websiteId/incident", nextAuthSessionAuth, async (req, res) => {
+  try {
+    const websiteId = req.params.websiteId as string;
+    const website = await prismaClient.website.findUnique({
+      where: { id: websiteId, user_id: req.userId as string },
+      select: { id: true, project: { select: { escalation: { select: { position: true } } } } },
+    });
+    if (!website) {
+      res.status(404).json({ message: "Website not found" });
+      return;
+    }
+    const open = await prismaClient.incident.findFirst({
+      where: { website_id: websiteId, resolvedAt: null },
+      orderBy: { startedAt: "desc" },
+      select: { id: true, startedAt: true, acknowledgedAt: true, level: true, notified: true },
+    });
+    res.status(200).json({
+      data: {
+        levels: Math.max(1, website.project?.escalation.length ?? 0),
+        open: open && {
+          id: open.id,
+          startedAt: open.startedAt.toISOString(),
+          acknowledgedAt: open.acknowledgedAt?.toISOString() ?? null,
+          level: open.level,
+          notified: open.notified.length,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Get open incident error:", error);
+    res.status(500).json({ message: "Internal server error" });
+  }
+});
+
 websitesRouter.get("/:websiteId/logs", nextAuthSessionAuth, async (req, res) => {
   try {
     const userId = req.userId as string;
