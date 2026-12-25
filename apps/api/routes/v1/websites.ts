@@ -140,9 +140,63 @@ websitesRouter.post(
   }, 201)
 );
 
+/** Another team's status pages must not keep showing what moved to this one. */
+const leaveOtherPages = (ids: string[], teamId: string) =>
+  prismaClient.statusPageService.deleteMany({ where: { website_id: { in: ids }, StatusPage: { team_id: { not: teamId } } } });
+
 /** A project goes with its last service. */
 const removeIfEmpty = (projectId: string | null) =>
   projectId ? prismaClient.project.deleteMany({ where: { id: projectId, websites: { none: {} } } }) : null;
+
+// The same change for several monitors: pause, resume, or move to a project
+// (an existing one, or a new one by its name). All of them or none.
+websitesRouter.post(
+  "/bulk",
+  handle(async (req) => {
+    const access = await accessOf(req.userId!);
+    const body = req.body ?? {};
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.filter((id: unknown): id is string => typeof id === "string"))] as string[] : [];
+    if (ids.length === 0 || ids.length > MAX_SERVICES) throw new HttpError(400, "Choose the monitors to change");
+
+    const websites = await prismaClient.website.findMany({
+      where: { id: { in: ids } },
+      orderBy: { createdAt: "asc" },
+      select: { id: true, project_id: true, project: { select: { team_id: true, pausedAt: true } } },
+    });
+    if (websites.length !== ids.length) throw new HttpError(404, "Monitor not found");
+    const teams = websites.map((website) => access.team(website.project?.team_id, "team.operate", "Monitor"));
+    const { orgId } = teams[0]!;
+    if (teams.some((team) => team.orgId !== orgId)) throw new HttpError(400, "Those monitors are in different organizations");
+
+    if (body.action === "pause" || body.action === "resume") {
+      const paused = body.action === "pause";
+      const now = new Date();
+      await prismaClient.website.updateMany({ where: { id: { in: ids }, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? now : null } });
+      await closeQuietly({ id: { in: ids } });
+      invalidate(orgId);
+      // A monitor in a paused project does not run until the project does.
+      return { changed: ids.length, held: paused ? 0 : websites.filter((website) => website.project?.pausedAt).length };
+    }
+
+    if (body.action !== "move") throw new HttpError(400, "Choose what to do with them");
+    let target: { id: string; teamId: string };
+    if (typeof body.projectId === "string" && body.projectId) {
+      const found = await projectFor(access, body.projectId, "team.operate");
+      if (found.team.orgId !== orgId) throw new HttpError(400, "That project is in another organization", "project");
+      target = { id: found.project.id, teamId: found.team.id };
+    } else {
+      // A new project belongs to the team of the first monitor.
+      const { name } = valid(cleanName(body.projectName), "project");
+      const created = await prismaClient.project.create({ data: { name, team_id: teams[0]!.id, user_id: req.userId! } });
+      target = { id: created.id, teamId: teams[0]!.id };
+    }
+    await leaveOtherPages(ids, target.teamId);
+    await prismaClient.website.updateMany({ where: { id: { in: ids } }, data: { project_id: target.id } });
+    for (const left of new Set(websites.map((website) => website.project_id))) await removeIfEmpty(left);
+    invalidate(orgId);
+    return { changed: ids.length, held: 0 };
+  })
+);
 
 websitesRouter.patch(
   "/:id",
@@ -165,12 +219,7 @@ websitesRouter.patch(
       const target = await projectFor(access, String(body.projectId), "team.operate");
       if (target.team.orgId !== team.orgId) throw new HttpError(400, "That project is in another organization", "project");
       data.project_id = target.project.id;
-      // Another team's status pages must not keep showing it.
-      if (target.team.id !== team.id) {
-        await prismaClient.statusPageService.deleteMany({
-          where: { website_id: website.id, StatusPage: { team_id: { not: target.team.id } } },
-        });
-      }
+      if (target.team.id !== team.id) await leaveOtherPages([website.id], target.team.id);
     }
     if (Object.keys(data).length === 0) throw new HttpError(400, "Nothing to change was sent");
 

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { claimDue, keepHouse, percentileOf, pruneChecks, rebuildHours, recordCheck } from "store/checks";
-import { getServiceDetail, monitorColumns, summarizeServices } from "store/metrics";
+import { getPublicStatusPage, getServiceDetail, monitorColumns, summarizeServices } from "store/metrics";
 import { call, cleanUp, db, mails, person, RUN, type Person } from "./setup";
 import { allSent } from "../utils/escalation";
 
@@ -250,5 +250,68 @@ describe("a monitor's checks", () => {
     expect(percentileOf([], 0.95, null, null)).toBeNull();
     expect(percentileOf([0, 100], 0.95, 60, 80)).toBe(79);
     expect(percentileOf([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5], 0.95, 12_000, 20_000)).toBe(19_600);
+  });
+});
+
+describe("several at once", () => {
+  const bulk = (ids: string[], body: object, who = owner) => call(who, "POST", "/website/bulk", { ids, ...body });
+  const make = async (name: string, extra: object = {}) => (await add({ name, url: at("/"), ...extra })).data as { id: string; project_id: string };
+
+  test("pause and resume, and a paused project still holds its monitors", async () => {
+    const [a, b] = [await make("Bulk A"), await make("Bulk B")];
+    expect((await bulk([a.id, b.id, a.id], { action: "pause" })).data).toEqual({ changed: 2, held: 0 });
+    expect(await db.website.count({ where: { id: { in: [a.id, b.id] }, pausedAt: { not: null } } })).toBe(2);
+    await call(owner, "PUT", `/project/${b.project_id}/paused`, { paused: true });
+    expect((await bulk([a.id, b.id], { action: "resume" })).data).toEqual({ changed: 2, held: 1 });
+    expect(await db.website.count({ where: { id: { in: [a.id, b.id] }, pausedAt: null } })).toBe(2);
+  });
+
+  test("move to a project, or to a new one, and empty projects go", async () => {
+    const [a, b, c] = [await make("Move A"), await make("Move B"), await make("Move C")];
+    expect((await bulk([a.id, b.id], { action: "move", projectId: c.project_id })).status).toBe(200);
+    expect(await db.website.count({ where: { project_id: c.project_id } })).toBe(3);
+    expect(await db.project.count({ where: { id: { in: [a.project_id, b.project_id] } } })).toBe(0);
+    // Moving to where they are changes nothing and removes nothing.
+    expect((await bulk([a.id], { action: "move", projectId: c.project_id })).status).toBe(200);
+    expect((await bulk([a.id, b.id, c.id], { action: "move", projectName: "Together" })).status).toBe(200);
+    const together = await db.project.findMany({ where: { name: "Together", websites: { some: { id: a.id } } }, include: { websites: true } });
+    expect(together.map((project) => project.websites.length)).toEqual([3]);
+    expect(await db.project.count({ where: { id: c.project_id } })).toBe(0);
+  });
+
+  test("a move to another team leaves the old team's status pages", async () => {
+    const a = await make("Shown");
+    const teamA = (await db.project.findUniqueOrThrow({ where: { id: a.project_id } })).team_id!;
+    const orgRow = await db.organization.findUniqueOrThrow({ where: { slug: org } });
+    const teamB = await db.team.create({ data: { name: "Other", org_id: orgRow.id } });
+    const there = await db.project.create({ data: { name: "There", team_id: teamB.id, user_id: owner.id } });
+    const page = await db.statusPage.create({ data: { slug: `bulk-${RUN}`, title: "P", team_id: teamA, user_id: owner.id, services: { create: { website_id: a.id, position: 0 } } } });
+    expect((await bulk([a.id], { action: "move", projectId: there.id })).status).toBe(200);
+    expect(await db.statusPageService.count({ where: { status_page_id: page.id } })).toBe(0);
+  });
+
+  test("is all or nothing, and only for who may", async () => {
+    const a = await make("Mine");
+    const stranger = await person("bulk-stranger");
+    await call(stranger, "POST", "/org", { name: "Elsewhere" });
+    expect((await bulk([a.id], { action: "pause" }, stranger)).status).toBe(404);
+    expect((await bulk([a.id, "none"], { action: "pause" })).status).toBe(404);
+    expect((await bulk([], { action: "pause" })).status).toBe(400);
+    expect((await bulk([a.id], { action: "explode" })).status).toBe(400);
+    expect((await bulk([a.id], { action: "move", projectName: " " })).status).toBe(400);
+    expect((await bulk([a.id], { action: "move", projectId: "none" })).status).toBe(404);
+    expect((await db.website.findUniqueOrThrow({ where: { id: a.id } })).pausedAt).toBeNull();
+  });
+});
+
+describe("a status page", () => {
+  test("says so when everything on it is paused", async () => {
+    const a = (await add({ name: "Resting", url: at("/") })).data;
+    const team_id = (await db.project.findUniqueOrThrow({ where: { id: a.project_id } })).team_id!;
+    const slug = `rest-${RUN}`;
+    await db.statusPage.create({ data: { slug, title: "P", team_id, user_id: owner.id, services: { create: { website_id: a.id, position: 0 } } } });
+    expect((await getPublicStatusPage(slug))?.overall).toBe("pending");
+    await call(owner, "PUT", `/website/${a.id}/paused`, { paused: true });
+    expect(await getPublicStatusPage(slug)).toMatchObject({ overall: "paused", services: [{ status: "paused" }] });
   });
 });

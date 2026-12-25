@@ -67,6 +67,7 @@ describe("a team's things", () => {
     ["DELETE", `/team/${general}/channels/none`, undefined, 404, 403],
     ["POST", `/team/${general}/channels/none/test`, undefined, 404, 403],
     ["POST", `/website`, { name: "", url: "", projectId: project }, 400, 400],
+    ["POST", `/website/bulk`, { ids: [website], action: "resume" }, 200, 403],
   ];
 
   test("work for the team and for owners and admins", async () => {

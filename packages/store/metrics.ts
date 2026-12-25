@@ -135,7 +135,7 @@ export interface ServiceDetail {
   checks: CheckRow[];
 }
 
-export type OverallState = "operational" | "partial" | "major" | "pending";
+export type OverallState = "operational" | "partial" | "major" | "pending" | "paused";
 
 export interface PublicService {
   name: string;
@@ -609,7 +609,9 @@ export async function getPublicStatusPage(
   const down = reporting.filter((service) => service.status === "down").length;
   const overall: OverallState =
     reporting.length === 0
-      ? "pending"
+      ? services.length > 0 && services.every((service) => service.status === "paused")
+        ? "paused"
+        : "pending"
       : down === 0
         ? "operational"
         : down === reporting.length
