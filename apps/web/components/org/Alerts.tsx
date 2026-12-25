@@ -5,59 +5,46 @@ import { BellRing, Plus, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, send } from "../../lib/api";
 import { KIND_NAME, type ChannelDto, type ChannelKind, type TeamAlerts } from "../../lib/alerts";
-import { useOrg } from "../../lib/org";
 import { useApi } from "../../lib/use-data";
+import { Group } from "../app/Settings";
 import PolicyForm, { LevelList } from "../alerts/PolicyForm";
 import TestAlert from "../alerts/TestAlert";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 import Dialog from "../ui/Dialog";
 import { BusyLabel, CopyButton, Field } from "../ui/controls";
 import { Select } from "../ui/Select";
-import { button } from "../ui/styles";
+import { button, small } from "../ui/styles";
 import { MailWarning } from "./Usage";
 
 /** How a team is alerted: its levels, and channels besides email. */
-export default function Alerts() {
-  const org = useOrg();
-  const [chosen, setChosen] = useState<string | null>(null);
-  const team = org?.teams.find((entry) => entry.id === chosen) ?? org?.teams[0];
-  const { data, error, mutate } = useApi<TeamAlerts>(team ? `/team/${team.id}/alerts` : null, { revalidateOnFocus: false });
+export default function Alerts({ teamId }: { teamId: string }) {
+  const { data, error, mutate } = useApi<TeamAlerts>(`/team/${teamId}/alerts`, { revalidateOnFocus: false });
   const [testing, setTesting] = useState(false);
 
-  if (org && org.teams.length === 0) return <p className="rounded-2xl border border-dashed border-border px-5 py-12 text-center text-sm text-muted-foreground">You are not in a team yet. Ask an admin to add you to one.</p>;
-
   return (
-    <div className="max-w-2xl">
-      {org && org.teams.length > 1 && team && (
-        <div className="mb-6 flex items-center gap-3">
-          <span className="text-sm text-muted-foreground">Team</span>
-          <Select aria-label="Team" value={team.id} onChange={setChosen} className="!h-9 !w-56" options={org.teams.map((entry) => ({ value: entry.id, label: entry.name }))} />
-        </div>
-      )}
-      {!data || data.team.id !== team?.id ? (
+    <>
+      {!data || data.team.id !== teamId ? (
         error ? (
           <p className="text-sm text-muted-foreground">{error.message}</p>
         ) : (
-          <div className="h-72 animate-pulse rounded-2xl bg-foreground/[0.05]" aria-hidden="true" />
+          <div className="mt-10 h-72 animate-pulse rounded-xl bg-foreground/[0.05]" aria-hidden="true" />
         )
       ) : (
         <>
-          <MailWarning />
-          <section className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1 basis-64">
-                <h2 className="text-base font-semibold">Who is told</h2>
-                <p className="mt-1 text-sm text-muted-foreground text-pretty">
-                  {`Used by every project of ${data.team.name} that has no levels of its own. Each next level is told if nobody has acknowledged by then.`}
-                </p>
-              </div>
-              {data.canEdit && data.monitor && (
-                <button type="button" className={button.secondary} onClick={() => setTesting(true)}>
+          <Group
+            title="Who is told"
+            note={`Used by every project of ${data.team.name} that has no levels of its own. Each next level is told if nobody has acknowledged by then.`}
+            aside={
+              data.canEdit && data.monitor && (
+                <button type="button" className={`${button.secondary} ${small}`} onClick={() => setTesting(true)}>
                   <BellRing />
                   Test
                 </button>
-              )}
-            </div>
+              )
+            }
+          >
+            <MailWarning />
+            <div className="rounded-xl border border-border bg-surface p-4">
             {data.canEdit ? (
               <PolicyForm
                 key={`${data.team.id}:${JSON.stringify(data.policy)}`}
@@ -73,12 +60,13 @@ export default function Alerts() {
             ) : (
               <LevelList levels={data.levels} />
             )}
-          </section>
+            </div>
+          </Group>
           <Channels alerts={data} onChanged={() => mutate()} />
           {data.monitor && <TestAlert open={testing} onClose={() => setTesting(false)} monitor={data.monitor} levels={data.levels} />}
         </>
       )}
-    </div>
+    </>
   );
 }
 
@@ -103,24 +91,26 @@ function Channels({ alerts, onChanged }: { alerts: TeamAlerts; onChanged: () => 
   };
 
   return (
-    <section className="mt-6 rounded-2xl border border-border bg-surface">
-      <div className="flex flex-wrap items-start justify-between gap-3 p-4 sm:p-5">
-        <div className="min-w-0 flex-1 basis-64">
-          <h2 className="text-base font-semibold">Channels</h2>
-          <p className="mt-1 text-sm text-muted-foreground text-pretty">Slack, Discord or your own server. Add one, then choose it in a level above.</p>
-        </div>
-        {alerts.canEdit && (
-          <button type="button" className={button.secondary} disabled={!alerts.canAddChannels} onClick={() => setAdding(true)}>
+    <Group
+      title="Channels"
+      note="Slack, Discord or your own server. Add one, then choose it in a level above."
+      aside={
+        alerts.canEdit && (
+          <button type="button" className={`${button.secondary} ${small}`} disabled={!alerts.canAddChannels} onClick={() => setAdding(true)}>
             <Plus />
             Add channel
           </button>
-        )}
-      </div>
-      {!alerts.canAddChannels && alerts.canEdit && <p className="border-t border-border px-4 py-4 text-sm text-muted-foreground sm:px-5">Channels cannot be added yet: the server has no key to store their addresses with.</p>}
-      {alerts.channels.length > 0 && (
-        <ul className="divide-y divide-border border-t border-border">
+        )
+      }
+    >
+      {alerts.channels.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+          {!alerts.canAddChannels && alerts.canEdit ? "Channels cannot be added yet: the server has no key to store their addresses with." : "No channels yet."}
+        </p>
+      ) : (
+        <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
           {alerts.channels.map((channel) => (
-            <li key={channel.id} className="flex items-center gap-2 py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
+            <li key={channel.id} className="flex items-center gap-2 py-2.5 pl-4 pr-2">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium" title={channel.name}>
                   {channel.name}
@@ -160,7 +150,7 @@ function Channels({ alerts, onChanged }: { alerts: TeamAlerts; onChanged: () => 
           toast.success("Channel removed");
         }}
       />
-    </section>
+    </Group>
   );
 }
 

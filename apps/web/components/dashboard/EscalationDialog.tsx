@@ -64,7 +64,7 @@ function Body({ projectId, alerts, onClose, onSaved }: { projectId: string; aler
           <>
             <LevelList levels={alerts.teamLevels} />
             <div className="mt-5 flex items-center justify-between gap-3">
-              <Link href={path("/settings/alerts")} onClick={onClose} className="rounded-md text-sm text-muted-foreground underline decoration-foreground/20 underline-offset-4 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50">
+              <Link href={path(`/settings/teams/${alerts.team.id}`)} onClick={onClose} className="rounded-md text-sm text-muted-foreground underline decoration-foreground/20 underline-offset-4 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50">
                 Edit them in settings
               </Link>
               {alerts.custom ? (

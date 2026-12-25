@@ -1,39 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { useOverview } from "../../lib/use-data";
-import { useOrgPath } from "../../lib/org";
-import { groupByProject } from "../../lib/types";
 import RulerNav from "./RulerNav";
-
-const DOT = { up: "bg-up", down: "bg-down", pending: "bg-muted-foreground/50", paused: "bg-muted-foreground/50" } as const;
-
-/** Every monitor, on the left edge: the open one is the long tick. */
-export function ServiceIndex({ currentId }: { currentId?: string }) {
-  const { data } = useOverview();
-  const router = useRouter();
-  const path = useOrgPath();
-  const services = data?.services ?? [];
-  if (services.length < 2) return null;
-
-  return (
-    <RulerNav
-      side="left"
-      title="Monitors"
-      pinKey="avadhi:index-pinned"
-      items={groupByProject(data!).flatMap((group) =>
-        group.services.map((service) => ({ service, name: group.single ? service.name : `${group.project.name} · ${service.name}` }))
-      ).map(({ service, name }) => ({
-        key: service.id,
-        name,
-        current: service.id === currentId,
-        dot: DOT[service.status],
-        onSelect: () => router.push(path(`/m/${service.id}`)),
-      }))}
-    />
-  );
-}
 
 /** How far below the top of the screen a section counts as reached. */
 const REACHED = 110;
@@ -42,7 +10,7 @@ const REACHED = 110;
  * "On this page", on the right edge. It reads the page as it is: every
  * section that has a heading with an id is an entry.
  */
-export function PageOutline() {
+export default function PageOutline() {
   const [sections, setSections] = useState<{ id: string; name: string }[]>([]);
   const [active, setActive] = useState(0);
 
@@ -101,7 +69,6 @@ export function PageOutline() {
 
   return (
     <RulerNav
-      side="right"
       title="On this page"
       items={sections.map((section, index) => ({
         key: section.id,

@@ -7,9 +7,10 @@ import { ApiError, api, send } from "../../lib/api";
 import { useOverview, useStatusPages } from "../../lib/use-data";
 import type { ServiceSummary, StatusPageDto, ProjectDto } from "../../lib/types";
 import { CopyButton, Field, Segmented } from "../ui/controls";
-import { button, inputClass } from "../ui/styles";
+import { button, inputClass, small } from "../ui/styles";
 import { Select } from "../ui/Select";
 import { StatusDot } from "../uptime/Status";
+import Page from "../app/Page";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 
 const MAX_PAGES = 10;
@@ -45,34 +46,32 @@ export default function StatusPageEditor() {
   const creating = teams.length > 0 && (selected === "new" || (list !== undefined && list.length === 0));
 
   return (
-    <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-8 sm:px-6 sm:pt-10">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Status pages</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            A public page, a widget for your own site and a badge, all showing the monitors you choose.
-          </p>
-        </div>
-        {list && list.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
+    <Page
+      title="Status pages"
+      actions={
+        list && list.length > 0 && (
+          <>
             {list.length > 1 && (
-              <Segmented
-                label="Status page"
+              <Select
+                aria-label="Status page"
+                compact
+                className="h-8! w-auto! min-w-32 max-w-56"
                 value={creating ? "" : (current?.id ?? "")}
-                options={list.map((page) => ({ value: page.id, label: page.title }))}
-                onChange={setSelected}
+                options={[...(creating ? [{ value: "", label: "New page" }] : []), ...list.map((page) => ({ value: page.id, label: page.title }))]}
+                onChange={(id) => id && setSelected(id)}
               />
             )}
             {list.length < MAX_PAGES && !creating && mayChange() && (
-              <button type="button" className={button.secondary} onClick={() => setSelected("new")}>
+              <button type="button" className={`${button.primary} ${small}`} onClick={() => setSelected("new")}>
                 <Plus />
                 New page
               </button>
             )}
-          </div>
-        )}
-      </div>
-
+          </>
+        )
+      }
+    >
+      <p className="mb-8 max-w-prose text-sm text-muted-foreground text-pretty">A public page, a widget for your own site and a badge, all showing the monitors you choose.</p>
       {list === undefined || services === undefined ? (
         pages.error || overview.error ? (
           <div className="py-24 text-center">
@@ -89,16 +88,16 @@ export default function StatusPageEditor() {
             </button>
           </div>
         ) : (
-          <div className="mt-8 grid animate-pulse gap-10 lg:grid-cols-2">
+          <div className="grid animate-pulse gap-10 lg:grid-cols-2">
             <div className="h-96 rounded-2xl bg-foreground/[0.05]" />
             <div className="h-96 rounded-2xl bg-foreground/[0.05]" />
           </div>
         )
       ) : !creating && !current ? (
-        <p className="mt-8 rounded-2xl border border-dashed border-border px-6 py-14 text-center text-sm text-muted-foreground">Your teams have no status page yet.</p>
+        <p className="rounded-xl border border-dashed border-border px-6 py-14 text-center text-sm text-muted-foreground">Your teams have no status page yet.</p>
       ) : !creating && current && !mayChange(current.teamId) ? (
         // Someone who may only look still gets the link and the snippets.
-        <div className="mt-8 max-w-xl">
+        <div className="max-w-xl">
           <SharePanel page={current} version={0} />
         </div>
       ) : (
@@ -117,7 +116,7 @@ export default function StatusPageEditor() {
           }}
         />
       )}
-    </main>
+    </Page>
   );
 }
 
@@ -219,7 +218,7 @@ function Editor({ page, teams, services: everything, projects, canCancel, onCanc
   };
 
   return (
-    <div className="mt-8 grid items-start gap-x-12 gap-y-12 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="grid items-start gap-x-12 gap-y-12 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <form onSubmit={save} noValidate>
         {teams.length > 1 && (
           <div className="mb-4">

@@ -1,68 +1,48 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Download } from "lucide-react";
-import { motion } from "framer-motion";
+import { Download, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, send } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { useOrg, useOrgPath, useOrgSlug, useOrgs, type PeopleDto } from "../../lib/org";
 import { useApi } from "../../lib/use-data";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
-import { BusyLabel, Field } from "../ui/controls";
-import { button } from "../ui/styles";
+import { ActionRow, Group, Rows, SettingsPage } from "../app/Settings";
+import { BusyLabel } from "../ui/controls";
+import { button, inputClass } from "../ui/styles";
 import { SECTIONS, type Section } from "./sections";
-import Alerts from "./Alerts";
 import Members from "./Members";
 import Teams from "./Teams";
 import DeleteOrg from "./DeleteOrg";
+import Overview from "./Overview";
 import Usage from "./Usage";
 
+const HEADS: Record<Exclude<Section, "overview">, string> = {
+  general: "Its name, and leaving or deleting it",
+  teams: "A team owns monitors and status pages. Only its people, and the organization's admins, can see them.",
+  members: "Everyone here, and those who were invited",
+  usage: "What the organization uses, and its limits",
+  audit: "Who changed what, and when",
+};
+
 export default function OrgSettings({ section }: { section: Section }) {
-  const org = useOrg();
   const slug = useOrgSlug();
   const path = useOrgPath();
   const people = useApi<PeopleDto>(slug ? `/org/${slug}/people` : null);
-  const sections = SECTIONS.filter((entry) => entry.key !== "audit" || org?.canManage);
+  if (section === "overview") return <Overview people={people.data} />;
 
-  return (
-    <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-8 sm:px-6 sm:pt-10">
-      <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-      <p className="mt-1 min-h-5 truncate text-sm text-muted-foreground">{org ? `${org.name} · you are ${org.role === "MEMBER" ? "a member" : org.role === "ADMIN" ? "an admin" : "an owner"}` : ""}</p>
-
-      <nav aria-label="Settings" className="-mx-4 mt-6 overflow-x-auto border-b border-border px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
-        <ul className="flex gap-1">
-          {sections.map((entry) => (
-            <li key={entry.key}>
-              <Link
-                href={path(`/settings/${entry.key}`)}
-                aria-current={entry.key === section ? "page" : undefined}
-                className="relative flex h-10 items-center whitespace-nowrap rounded-lg px-3 text-sm text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/50 aria-[current=page]:font-medium aria-[current=page]:text-foreground"
-              >
-                {entry.label}
-                {entry.key === section && <motion.span layoutId="settings-tab" transition={{ type: "spring", duration: 0.3, bounce: 0 }} className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-brand" />}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
-
-      <div className="mt-8">
-        {section === "audit" ? (
-          <Audit />
-        ) : section === "alerts" ? (
-          <Alerts />
-        ) : people.data ? (
-          section === "members" ? (
-            <Members people={people.data} onChanged={() => people.mutate()} />
-          ) : section === "teams" ? (
-            <Teams people={people.data} onChanged={() => people.mutate()} />
-          ) : (
-            <General people={people.data} />
-          )
-        ) : people.error ? (
+  const frame = {
+    title: SECTIONS.find((entry) => entry.key === section)!.label,
+    description: HEADS[section],
+    back: { label: "Settings", href: path("/settings/overview"), phoneOnly: true },
+  };
+  if (section === "audit" || section === "usage") return <SettingsPage {...frame}>{section === "audit" ? <Audit /> : <Usage />}</SettingsPage>;
+  if (!people.data) {
+    return (
+      <SettingsPage {...frame}>
+        {people.error ? (
           <div className="py-16 text-center">
             <p className="text-sm">{people.error.message}</p>
             <button type="button" className={`${button.secondary} mt-4`} onClick={() => people.mutate()}>
@@ -70,13 +50,18 @@ export default function OrgSettings({ section }: { section: Section }) {
             </button>
           </div>
         ) : (
-          <div className="animate-pulse space-y-3" aria-hidden="true">
-            <div className="h-9 w-40 rounded-xl bg-foreground/[0.07]" />
-            <div className="h-56 rounded-2xl bg-foreground/[0.05]" />
-          </div>
+          <div className="h-56 animate-pulse rounded-xl bg-foreground/[0.05]" aria-hidden="true" />
         )}
-      </div>
-    </main>
+      </SettingsPage>
+    );
+  }
+  const onChanged = () => people.mutate();
+  if (section === "members") return <Members people={people.data} onChanged={onChanged} frame={frame} />;
+  if (section === "teams") return <Teams people={people.data} onChanged={onChanged} frame={frame} />;
+  return (
+    <SettingsPage {...frame}>
+      <General people={people.data} />
+    </SettingsPage>
   );
 }
 
@@ -93,78 +78,98 @@ function General({ people }: { people: PeopleDto }) {
   const name = typed ?? org.name;
 
   return (
-    <div className="max-w-md">
-      <form
-        noValidate
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (busy) return;
-          setBusy(true);
-          setProblem("");
-          try {
-            await send("PATCH", `/org/${org.slug}`, { name });
-            await orgs.mutate();
-            setTyped(null);
-            toast.success("Organization renamed");
-          } catch (error) {
-            setProblem(error instanceof ApiError ? error.message : "Something went wrong. Try again.");
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <Field label="Name" value={name} maxLength={60} disabled={!org.canManage} autoComplete="off" onChange={(event) => setTyped(event.target.value)} error={problem || null} hint={org.canManage ? "Shown in invitations and to everyone in the organization." : "Only an owner or admin can change this."} />
-        {org.canManage && (
-          <button type="submit" className={`${button.primary} mt-3`} disabled={busy || !name.trim() || name.trim() === org.name}>
-            <BusyLabel busy={busy} working="Saving…">
-              Save
-            </BusyLabel>
-          </button>
-        )}
-      </form>
-
-      <Usage />
+    <>
+      <Group title="Name">
+        <form
+          noValidate
+          className="rounded-xl border border-border bg-surface p-4"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (busy) return;
+            setBusy(true);
+            setProblem("");
+            try {
+              await send("PATCH", `/org/${org.slug}`, { name });
+              await orgs.mutate();
+              setTyped(null);
+              toast.success("Organization renamed");
+            } catch (error) {
+              setProblem(error instanceof ApiError ? error.message : "Something went wrong. Try again.");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              aria-label="Name of the organization"
+              aria-describedby="org-name-note"
+              aria-invalid={Boolean(problem)}
+              value={name}
+              maxLength={60}
+              disabled={!org.canManage}
+              autoComplete="off"
+              onChange={(event) => setTyped(event.target.value)}
+              className={`${inputClass} min-w-0 flex-1 basis-48 disabled:opacity-60`}
+            />
+            {org.canManage && (
+              <button type="submit" className={button.primary} disabled={busy || !name.trim() || name.trim() === org.name}>
+                <BusyLabel busy={busy} working="Saving…">
+                  Save
+                </BusyLabel>
+              </button>
+            )}
+          </div>
+          <p id="org-name-note" className={`mt-2 min-h-4 text-xs ${problem ? "text-red-600 dark:text-red-400" : "text-muted-foreground"}`}>
+            {problem || (org.canManage ? "Shown in invitations and to everyone in the organization." : "Only an owner or admin can change this.")}
+          </p>
+        </form>
+      </Group>
 
       {org.canManage && (
-        <section className="mt-10 border-t border-border pt-6">
-          <h2 className="text-sm font-medium">Export</h2>
-          <p className="mt-1 text-sm text-muted-foreground text-pretty">One JSON file with the teams, monitors, 90 days of history, incidents and status pages. Passwords and channel addresses are left out.</p>
-          <button
-            type="button"
-            className={`${button.secondary} mt-3`}
-            disabled={exporting}
-            onClick={async () => {
-              setExporting(true);
-              try {
-                const file = await api<object>(`/org/${org.slug}/export`);
-                const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }));
-                const link = document.createElement("a");
-                link.href = url;
-                link.download = `${org.slug}-${new Date().toISOString().slice(0, 10)}.json`;
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(url), 10_000);
-              } catch (error) {
-                toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
-              } finally {
-                setExporting(false);
-              }
-            }}
-          >
-            <Download />
-            <BusyLabel busy={exporting} working="Preparing…">
-              Download
-            </BusyLabel>
-          </button>
-        </section>
+        <Group title="Data">
+          <Rows>
+            <ActionRow icon={Download} title="Export" description="One JSON file with the teams, monitors, 90 days of history, incidents and status pages. Passwords and channel addresses are left out.">
+              <button
+                type="button"
+                className={button.secondary}
+                disabled={exporting}
+                onClick={async () => {
+                  setExporting(true);
+                  try {
+                    const file = await api<object>(`/org/${org.slug}/export`);
+                    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }));
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.download = `${org.slug}-${new Date().toISOString().slice(0, 10)}.json`;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
+                  } finally {
+                    setExporting(false);
+                  }
+                }}
+              >
+                <BusyLabel busy={exporting} working="Preparing…">
+                  Download
+                </BusyLabel>
+              </button>
+            </ActionRow>
+          </Rows>
+        </Group>
       )}
 
-      <section className="mt-10 border-t border-border pt-6">
-        <h2 className="text-sm font-medium">Leave {org.name}</h2>
-        <p className="mt-1 text-sm text-muted-foreground text-pretty">You lose access to its monitors and stop being alerted. What you added stays with its team.</p>
-        <button type="button" className={`${button.secondary} mt-3`} onClick={() => setLeaving(true)}>
-          Leave organization
-        </button>
-      </section>
+      <Group title="Danger zone">
+        <Rows>
+          <ActionRow icon={LogOut} title="Leave" description="You lose access to its monitors and stop being alerted. What you added stays with its team.">
+            <button type="button" className={button.secondary} onClick={() => setLeaving(true)}>
+              Leave
+            </button>
+          </ActionRow>
+          {people.canOwn && <DeleteOrg slug={org.slug} name={org.name} />}
+        </Rows>
+      </Group>
       <ConfirmDialog
         open={leaving}
         onClose={() => setLeaving(false)}
@@ -177,8 +182,7 @@ function General({ people }: { people: PeopleDto }) {
           router.replace("/dashboard");
         }}
       />
-      {people.canOwn && <DeleteOrg slug={org.slug} name={org.name} />}
-    </div>
+    </>
   );
 }
 
@@ -223,10 +227,10 @@ function Audit() {
 
   return (
     <>
-      <ul className="divide-y divide-border rounded-2xl border border-border bg-surface">
+      <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
         {entries.length === 0 && <li className="px-5 py-10 text-center text-sm text-muted-foreground">Nothing has been changed yet.</li>}
         {entries.map((entry) => (
-          <li key={entry.id} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-0.5 px-4 py-3 text-sm sm:px-5">
+          <li key={entry.id} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-0.5 px-4 py-3 text-sm">
             <p className="min-w-0 [overflow-wrap:anywhere]">
               <span className="font-medium">{entry.actor}</span> <span className="text-muted-foreground">{WORDS[entry.action] ?? entry.action}</span>
               {entry.target && <span>{` · ${entry.target}`}</span>}

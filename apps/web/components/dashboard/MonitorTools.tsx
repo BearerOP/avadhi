@@ -44,9 +44,9 @@ export function FilterBar({ groups, filter, onChange, selecting, onSelecting }: 
   const number = (status: Show) => services.filter((service) => service.status === status).length;
 
   return (
-    <div className="mt-6 flex flex-wrap items-center gap-2" role="search" aria-label="Find monitors">
-      <div className="relative min-w-0 flex-1 basis-full sm:basis-56">
-        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+    <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 md:px-6" role="search" aria-label="Find monitors">
+      <div className="relative min-w-0 flex-1 basis-full sm:basis-28">
+        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 sm:left-0 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
         <input
           ref={input}
           type="text"
@@ -63,7 +63,7 @@ export function FilterBar({ groups, filter, onChange, selecting, onSelecting }: 
             if (filter.q) onChange({ q: "" });
             else event.currentTarget.blur();
           }}
-          className={`${inputClass} bg-surface pl-9 pr-10 max-sm:text-base`}
+          className={`${inputClass} pl-9 pr-10 max-sm:text-base sm:h-9! sm:border-transparent! sm:pl-7! sm:focus:ring-0!`}
         />
         {filter.q && (
           <button
@@ -73,7 +73,7 @@ export function FilterBar({ groups, filter, onChange, selecting, onSelecting }: 
               onChange({ q: "" });
               input.current?.focus();
             }}
-            className="absolute right-0 top-0 grid size-10 place-items-center rounded-lg text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50"
+            className="absolute right-0 top-0 grid size-10 place-items-center rounded-lg text-muted-foreground outline-none hover:text-foreground sm:size-9 focus-visible:ring-2 focus-visible:ring-brand/50"
           >
             <X className="size-4" />
           </button>
@@ -82,7 +82,7 @@ export function FilterBar({ groups, filter, onChange, selecting, onSelecting }: 
       <Select
         aria-label="State"
         compact
-        className="w-auto! min-w-28 bg-surface max-sm:flex-1"
+        className="w-auto! min-w-28 max-sm:flex-1 sm:h-9!"
         value={filter.show}
         onChange={(show) => onChange({ show })}
         options={[
@@ -94,8 +94,8 @@ export function FilterBar({ groups, filter, onChange, selecting, onSelecting }: 
       {kinds.length > 1 && (
         <Select
           aria-label="Type"
-        compact
-          className="w-auto! min-w-28 bg-surface max-sm:flex-1"
+          compact
+          className="w-auto! min-w-28 max-sm:flex-1 sm:h-9!"
           value={filter.kind}
           onChange={(kind) => onChange({ kind })}
           options={[{ value: "", label: "Any type" }, ...kinds.map((kind) => ({ value: kind, label: kind }))]}
@@ -105,14 +105,14 @@ export function FilterBar({ groups, filter, onChange, selecting, onSelecting }: 
         <Select
           aria-label="Project"
           compact
-          className="w-auto! min-w-32 max-w-48 bg-surface max-sm:max-w-none max-sm:flex-1"
+          className="w-auto! min-w-32 max-w-48 max-sm:max-w-none max-sm:flex-1 sm:h-9!"
           value={filter.project}
           onChange={(project) => onChange({ project })}
           options={[{ value: "", label: "Any project" }, ...groups.map(({ project }) => ({ value: project.id, label: project.name }))]}
         />
       )}
       {onSelecting && (
-        <button type="button" className={`${button.ghost} h-10 px-3`} aria-pressed={selecting} onClick={() => onSelecting(!selecting)}>
+        <button type="button" className={`${button.ghost} h-10 px-3 sm:h-9`} aria-pressed={selecting} onClick={() => onSelecting(!selecting)}>
           {/* Both words share one cell, so the row does not move. */}
           <span className="grid">
             <span className={`col-start-1 row-start-1 ${selecting ? "invisible" : ""}`}>Select</span>
@@ -165,7 +165,7 @@ export function BulkBar({ overview, ids, onDone, onChanged }: BulkBarProps) {
   const none = ids.length === 0;
   return (
     <>
-      <div className="pointer-events-none sticky bottom-20 z-20 mt-4 flex justify-center pb-[env(safe-area-inset-bottom)] md:bottom-4">
+      <div className="pointer-events-none sticky bottom-20 z-20 mt-auto flex justify-center pt-4 pb-[env(safe-area-inset-bottom)] md:bottom-6">
         <div
           role="toolbar"
           aria-label="Selected monitors"

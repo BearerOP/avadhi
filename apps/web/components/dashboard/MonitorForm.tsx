@@ -6,13 +6,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { toast } from "sonner";
-import { ArrowLeft, ChevronRight, Play, Plus, X } from "lucide-react";
+import { ChevronRight, Play, Plus, X } from "lucide-react";
 import { ApiError, send } from "../../lib/api";
 import { formatMs, hostOf } from "../../lib/format";
 import { INTERVALS, isHttp, MONITOR_TYPES, PHASES, type MonitorSettings, type TestResult } from "../../lib/monitor";
 import { useOrgPath, useOrgSlug } from "../../lib/org";
 import type { MonitorType, Overview } from "../../lib/types";
 import { useApi, useOverview } from "../../lib/use-data";
+import Page from "../app/Page";
 import { StatusDot } from "../uptime/Status";
 import { BusyLabel, Field } from "../ui/controls";
 import { Select } from "../ui/Select";
@@ -34,7 +35,7 @@ export function NewMonitor({ projectId }: { projectId?: string }) {
       {!data ? (
         <Waiting error={error?.message} />
       ) : teams.length === 0 ? (
-        <p className="mt-6 text-sm text-muted-foreground">Your role does not allow adding monitors. A lead of your team can change it.</p>
+        <p className="text-sm text-muted-foreground">Your role does not allow adding monitors. A lead of your team can change it.</p>
       ) : (
         <Form overview={data} projectId={data.projects.some((project) => project.id === projectId) ? projectId : undefined} />
       )}
@@ -57,27 +58,19 @@ export function EditMonitor({ id }: { id: string }) {
   );
 }
 
-function Shell({ title, back = "", backLabel = "Monitors", children }: { title: string; back?: string; backLabel?: string; children: React.ReactNode }) {
+function Shell({ title, back = "", backLabel = "", children }: { title: string; back?: string; backLabel?: string; children: React.ReactNode }) {
   const path = useOrgPath();
   return (
-    <main className="mx-auto w-full max-w-2xl px-4 pb-24 pt-6 sm:px-6 sm:pt-8">
-      <Link
-        href={path(back)}
-        className="-ml-1 mb-5 inline-flex max-w-full items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50"
-      >
-        <ArrowLeft className="size-4 shrink-0" />
-        <span className="truncate">{backLabel}</span>
-      </Link>
-      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+    <Page body="narrow" title={title} crumbs={[{ label: "Monitors", href: path() }, ...(back ? [{ label: backLabel, href: path(back) }] : [])]}>
       {children}
-    </main>
+    </Page>
   );
 }
 
 function Waiting({ error }: { error?: string }) {
-  if (error) return <p className="mt-6 text-sm text-muted-foreground">{error}</p>;
+  if (error) return <p className="text-sm text-muted-foreground">{error}</p>;
   return (
-    <div className="mt-6 animate-pulse space-y-4">
+    <div className="animate-pulse space-y-4">
       <div className="h-56 rounded-2xl bg-foreground/[0.05]" />
       <div className="h-44 rounded-2xl bg-foreground/[0.05]" />
     </div>
@@ -200,7 +193,7 @@ function Form({ overview, settings, projectId }: { overview: Overview; settings?
   const general = problem && !["url", "port", "keyword", "statuses", "dnsExpected", "name", "project", "method", "body", "authUser", "authPassword", "headers", "timeoutSeconds"].includes(problem.field ?? "") ? problem.message : "";
 
   return (
-    <form onSubmit={save} noValidate className="mt-6 space-y-4">
+    <form onSubmit={save} noValidate className="space-y-4">
       <Card title="What to monitor">
         <Labelled label="Alert when">{(id) => <Select id={id} value={type} onChange={setType} options={MONITOR_TYPES} />}</Labelled>
 

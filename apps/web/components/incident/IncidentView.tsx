@@ -2,17 +2,18 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Bell, Check, CircleAlert, MessageSquare, TriangleAlert, UserX } from "lucide-react";
+import { Bell, Check, CircleAlert, MessageSquare, TriangleAlert, UserX } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, send } from "../../lib/api";
 import { someNames, type IncidentDto } from "../../lib/alerts";
 import { formatDateTime, formatDuration, hostOf } from "../../lib/format";
 import { useOrgPath } from "../../lib/org";
 import { useApi, useNow } from "../../lib/use-data";
+import Page from "../app/Page";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 import { StatusDot } from "../uptime/Status";
 import { BusyLabel } from "../ui/controls";
-import { button, inputClass } from "../ui/styles";
+import { button, inputClass, small } from "../ui/styles";
 import { Tag } from "./IncidentList";
 
 type Event = IncidentDto["events"][number];
@@ -62,47 +63,53 @@ export default function IncidentView({ id }: { id: string }) {
   const wait = data.next && now ? Math.max(0, new Date(data.next.at).getTime() - now) : null;
 
   return (
-    <Shell>
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
-        <div className="min-w-0">
-          <h1 className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
-            <StatusDot state={!open || data.test ? "pending" : "down"} pulse={open && !data.test} />
-            <Link href={path(`/m/${data.monitor.id}`)} title={data.monitor.name} className="truncate rounded-md outline-none hover:underline hover:decoration-foreground/20 hover:underline-offset-4 focus-visible:ring-2 focus-visible:ring-brand/50">
-              {data.monitor.name}
-            </Link>
-            {data.test && <Tag>Test</Tag>}
-          </h1>
-          <p className="mt-1 truncate text-sm text-muted-foreground">
-            {hostOf(data.monitor.url)}
-            {data.project && data.project !== data.monitor.name ? ` · ${data.project}` : ""}
-          </p>
-        </div>
-        {open && (data.canOperate || data.canStepAside) && (
-          <div className="flex flex-wrap gap-2">
+    <Shell
+      title={
+        <>
+          <StatusDot state={!open || data.test ? "pending" : "down"} pulse={open && !data.test} />
+          <span className="truncate" title={data.monitor.name}>
+            {data.monitor.name}
+          </span>
+          {data.test && <Tag>Test</Tag>}
+        </>
+      }
+      actions={
+        open && (
+          <>
             {data.canStepAside && (
-              <button type="button" className={button.ghost} disabled={busy !== null} onClick={() => act("unavailable", "You are left out of this incident")}>
+              <button type="button" className={`${button.ghost} ${small}`} disabled={busy !== null} onClick={() => act("unavailable", "You are left out of this incident")}>
                 <BusyLabel busy={busy === "unavailable"} working="Passing on…">
                   I&apos;m unavailable
                 </BusyLabel>
               </button>
             )}
             {data.canOperate && (
-              <button type="button" className={button.secondary} disabled={busy !== null} onClick={() => (data.test ? act("resolve", "Test ended") : setClosing(true))}>
+              <button type="button" className={`${button.secondary} ${small}`} disabled={busy !== null} onClick={() => (data.test ? act("resolve", "Test ended") : setClosing(true))}>
                 {data.test ? "End test" : "Close"}
               </button>
             )}
             {data.canOperate && !data.acknowledgedAt && (
-              <button type="button" className={button.primary} disabled={busy !== null} onClick={() => act("ack", "Acknowledged")}>
+              <button type="button" className={`${button.primary} ${small}`} disabled={busy !== null} onClick={() => act("ack", "Acknowledged")}>
                 <BusyLabel busy={busy === "ack"} working="Acknowledging…">
                   Acknowledge
                 </BusyLabel>
               </button>
             )}
-          </div>
-        )}
-      </div>
+          </>
+        )
+      }
+    >
+      <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground">
+        <Link href={path(`/m/${data.monitor.id}`)} title={data.monitor.name} className="max-w-full truncate rounded-md font-medium text-foreground underline decoration-foreground/20 underline-offset-4 outline-none hover:decoration-foreground/50 focus-visible:ring-2 focus-visible:ring-brand/50">
+          {data.monitor.name}
+        </Link>
+        <span className="truncate">
+          · {hostOf(data.monitor.url)}
+          {data.project && data.project !== data.monitor.name ? ` · ${data.project}` : ""}
+        </span>
+      </p>
 
-      <dl className="mt-6 grid grid-cols-2 gap-px overflow-clip rounded-2xl border border-border bg-border sm:grid-cols-4">
+      <dl className="mt-5 grid grid-cols-2 gap-px overflow-clip rounded-xl border border-border bg-border sm:grid-cols-4">
         <Figure label="State" value={state} />
         <Figure label={open ? "So far" : "Lasted"} value={now || !open ? formatDuration(lasted) : ""} />
         <Figure label="Began" value={formatDateTime(data.startedAt)} />
@@ -140,16 +147,12 @@ export default function IncidentView({ id }: { id: string }) {
   );
 }
 
-function Shell({ children }: { children: React.ReactNode }) {
+function Shell({ title = "Incident", actions, children }: { title?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode }) {
   const path = useOrgPath();
   return (
-    <main className="mx-auto w-full max-w-3xl px-4 pb-20 pt-6 sm:px-6 sm:pt-8">
-      <Link href={path("/incidents")} className="-ml-1 mb-5 inline-flex items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50">
-        <ArrowLeft className="size-4" />
-        Incidents
-      </Link>
+    <Page body="narrow" title={title} crumbs={[{ label: "Incidents", href: path("/incidents") }]} actions={actions}>
       {children}
-    </main>
+    </Page>
   );
 }
 

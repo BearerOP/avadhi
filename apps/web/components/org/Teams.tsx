@@ -1,78 +1,133 @@
 "use client";
 
 import { useState } from "react";
-import { MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Pencil, Plus, Trash2, UsersRound, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, send } from "../../lib/api";
-import { TEAM_ROLES, teamRoleName, useOrgSlug, useOrgs, type PeopleDto, type TeamRole } from "../../lib/org";
+import { TEAM_ROLES, teamRoleName, useOrgPath, useOrgSlug, useOrgs, type PeopleDto, type TeamRole } from "../../lib/org";
+import { useApi } from "../../lib/use-data";
+import { ActionRow, Group, LinkRow, Rows, SettingsPage, type Frame } from "../app/Settings";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 import Avatar from "../ui/Avatar";
 import Dialog from "../ui/Dialog";
 import Menu from "../ui/Menu";
 import { BusyLabel, Field } from "../ui/controls";
 import { Select } from "../ui/Select";
-import { button } from "../ui/styles";
+import { button, small } from "../ui/styles";
+import Alerts from "./Alerts";
 import { failed } from "./Members";
 
 type Team = PeopleDto["teams"][number];
 
+const owned = (team: Team) => `${count(team.projects, "project")} · ${count(team.statusPages, "status page")}`;
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export default function Teams({ people, onChanged }: { people: PeopleDto; onChanged: () => Promise<unknown> }) {
-  const slug = useOrgSlug();
+/** Every team this person sees, each leading to its own page. */
+export default function Teams({ people, onChanged, frame }: { people: PeopleDto; onChanged: () => Promise<unknown>; frame: Frame }) {
+  const path = useOrgPath();
   const orgs = useOrgs();
-  // "new", or the team being renamed.
-  const [naming, setNaming] = useState<"new" | Team | null>(null);
-  const [deleting, setDeleting] = useState<Team | null>(null);
-  const refresh = () => Promise.all([onChanged(), orgs.mutate()]);
+  const [adding, setAdding] = useState(false);
 
   return (
-    <>
-      <div className="mb-4 flex min-h-9 flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-semibold">
-          Teams <span className="ml-1 text-sm font-normal tabular-nums text-muted-foreground">{people.teams.length}</span>
-        </h2>
-        {people.canManage && (
-          <button type="button" className={button.primary} onClick={() => setNaming("new")}>
+    <SettingsPage
+      {...frame}
+      actions={
+        people.canManage && (
+          <button type="button" className={button.primary} onClick={() => setAdding(true)}>
             <Plus />
             New team
           </button>
-        )}
-      </div>
-      <p className="-mt-2 mb-5 max-w-prose text-sm text-muted-foreground text-pretty">A team owns monitors and status pages. Only its people, and the organization&apos;s admins, can see them.</p>
-
-      {people.teams.length === 0 && <p className="rounded-2xl border border-dashed border-border px-5 py-12 text-center text-sm text-muted-foreground">You are not in a team yet. Ask an admin to add you to one.</p>}
-      <div className="space-y-5">
-        {people.teams.map((team) => (
-          <TeamCard key={team.id} team={team} people={people} onChanged={refresh} onRename={() => setNaming(team)} onDelete={() => setDeleting(team)} />
-        ))}
-      </div>
-
-      <Dialog open={naming !== null} onClose={() => setNaming(null)} title={naming === "new" ? "New team" : "Rename team"}>
-        {naming !== null && <NameForm key={naming === "new" ? "new" : naming.id} team={naming === "new" ? null : naming} onClose={() => setNaming(null)} onSaved={refresh} />}
+        )
+      }
+    >
+      {people.teams.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-border px-5 py-12 text-center text-sm text-muted-foreground">You are not in a team yet. Ask an admin to add you to one.</p>
+      ) : (
+        <Rows>
+          {people.teams.map((team) => (
+            <LinkRow key={team.id} href={path(`/settings/teams/${team.id}`)} icon={UsersRound} title={team.name} description={owned(team)} value={count(team.members.length, "member")} />
+          ))}
+        </Rows>
+      )}
+      <Dialog open={adding} onClose={() => setAdding(false)} title="New team">
+        <NameForm team={null} onClose={() => setAdding(false)} onSaved={() => Promise.all([onChanged(), orgs.mutate()])} />
       </Dialog>
-      <ConfirmDialog
-        open={deleting !== null}
-        onClose={() => setDeleting(null)}
-        title={`Delete ${deleting?.name ?? "team"}?`}
-        body={
-          deleting && deleting.projects + deleting.statusPages > 0
-            ? `It still owns ${count(deleting.projects, "project")} and ${count(deleting.statusPages, "status page")}. Move or delete them first.`
-            : "Its people stay in the organization."
-        }
-        action="Delete team"
-        onConfirm={async () => {
-          if (!deleting) return;
-          await send("DELETE", `/org/${slug}/teams/${deleting.id}`);
-          await refresh();
-          toast.success("Team deleted");
-        }}
-      />
-    </>
+    </SettingsPage>
   );
 }
 
-function TeamCard({ team, people, onChanged, onRename, onDelete }: { team: Team; people: PeopleDto; onChanged: () => Promise<unknown>; onRename: () => void; onDelete: () => void }) {
+/** One team: its people, how it is alerted, and its name. */
+export function TeamPage({ id }: { id: string }) {
+  const slug = useOrgSlug();
+  const path = useOrgPath();
+  const router = useRouter();
+  const orgs = useOrgs();
+  const known = orgs.data?.find((org) => org.slug === slug)?.teams.find((team) => team.id === id);
+  const { data: people, error, mutate } = useApi<PeopleDto>(slug ? `/org/${slug}/people` : null);
+  const [renaming, setRenaming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const team = people?.teams.find((entry) => entry.id === id);
+  const refresh = () => Promise.all([mutate(), orgs.mutate()]);
+  const back = { label: "Teams", href: path("/settings/teams") };
+
+  if (!people || !team) {
+    return (
+      <SettingsPage title={known?.name ?? "Team"} back={back}>
+        {people || error ? (
+          <p className="text-sm text-muted-foreground">{people ? "This team does not exist, or you are not in it." : error?.message}</p>
+        ) : (
+          <div className="h-56 animate-pulse rounded-xl bg-foreground/[0.05]" aria-hidden="true" />
+        )}
+      </SettingsPage>
+    );
+  }
+  const mayDelete = people.canManage && people.teams.length > 1;
+
+  return (
+    <SettingsPage title={team.name} description={owned(team)} back={back}>
+      <People team={team} people={people} onChanged={refresh} />
+      <Alerts teamId={team.id} />
+      {team.canManage && (
+        <Group title="Manage">
+          <Rows>
+            <ActionRow icon={Pencil} title="Name" description={team.name}>
+              <button type="button" className={button.secondary} onClick={() => setRenaming(true)}>
+                Rename
+              </button>
+            </ActionRow>
+            {mayDelete && (
+              <ActionRow icon={Trash2} title="Delete" description="Its monitors and status pages have to be moved or deleted first.">
+                <button type="button" className={button.secondary} onClick={() => setDeleting(true)}>
+                  Delete team
+                </button>
+              </ActionRow>
+            )}
+          </Rows>
+        </Group>
+      )}
+
+      <Dialog open={renaming} onClose={() => setRenaming(false)} title="Rename team">
+        <NameForm team={team} onClose={() => setRenaming(false)} onSaved={refresh} />
+      </Dialog>
+      <ConfirmDialog
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        title={`Delete ${team.name}?`}
+        body={team.projects + team.statusPages > 0 ? `It still owns ${count(team.projects, "project")} and ${count(team.statusPages, "status page")}. Move or delete them first.` : "Its people stay in the organization."}
+        action="Delete team"
+        onConfirm={async () => {
+          await send("DELETE", `/org/${slug}/teams/${team.id}`);
+          toast.success("Team deleted");
+          router.replace(path("/settings/teams"));
+          await refresh();
+        }}
+      />
+    </SettingsPage>
+  );
+}
+
+function People({ team, people, onChanged }: { team: Team; people: PeopleDto; onChanged: () => Promise<unknown> }) {
   const slug = useOrgSlug();
   const [pending, setPending] = useState<string | null>(null);
   const byId = new Map(people.members.map((member) => [member.id, member]));
@@ -92,38 +147,30 @@ function TeamCard({ team, people, onChanged, onRename, onDelete }: { team: Team;
   };
 
   return (
-    <section className="rounded-2xl border border-border bg-surface" aria-label={team.name}>
-      <div className="flex min-h-14 items-center gap-3 border-b border-border py-2 pl-4 pr-2 sm:pl-5 sm:pr-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="truncate text-sm font-semibold" title={team.name}>
-            {team.name}
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            {count(team.projects, "project")} · {count(team.statusPages, "status page")}
-          </p>
-        </div>
-        {team.canManage && (
+    <Group
+      title="Members"
+      aside={
+        team.canManage && outside.length > 0 && (
           <Menu
-            label={`More for ${team.name}`}
+            label={`Add someone to ${team.name}`}
             align="end"
-            className="grid size-9 place-items-center rounded-lg text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 [&_svg]:size-4"
-            items={[
-              { label: "Rename", icon: <Pencil />, onSelect: onRename },
-              ...(people.canManage && people.teams.length > 1 ? [{ label: "Delete team", icon: <Trash2 />, danger: true, onSelect: onDelete }] : []),
-            ]}
+            className={`${button.secondary} ${small}`}
+            items={outside.map((member) => ({ key: member.id, label: member.name || member.email, onSelect: () => void run(member.id, () => send("PUT", `${base}/${member.id}`, { role: "RESPONDER" })) }))}
           >
-            <MoreHorizontal />
+            <Plus />
+            Add member
           </Menu>
-        )}
-      </div>
-      <ul className="divide-y divide-border">
-        {team.members.length === 0 && <li className="px-4 py-5 text-sm text-muted-foreground sm:px-5">Nobody yet. Alerts go to the organization&apos;s owners until someone is added.</li>}
+        )
+      }
+    >
+      <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
+        {team.members.length === 0 && <li className="px-4 py-5 text-sm text-muted-foreground">Nobody yet. Alerts go to the organization&apos;s owners until someone is added.</li>}
         {team.members.map(({ id, role }) => {
           const member = byId.get(id);
           if (!member) return null;
           const label = member.name || member.email;
           return (
-            <li key={id} className="flex items-center gap-3 py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
+            <li key={id} className="flex items-center gap-3 py-2.5 pl-4 pr-2">
               <Avatar name={member.name} email={member.email} image={member.image} className="size-8 text-[11px]" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium" title={label}>
@@ -161,19 +208,7 @@ function TeamCard({ team, people, onChanged, onRename, onDelete }: { team: Team;
           );
         })}
       </ul>
-      {team.canManage && outside.length > 0 && (
-        <div className="border-t border-border p-2 sm:px-3">
-          <Menu
-            label={`Add someone to ${team.name}`}
-            className={`${button.ghost} h-9 px-3`}
-            items={outside.map((member) => ({ label: member.name || member.email, onSelect: () => void run(member.id, () => send("PUT", `${base}/${member.id}`, { role: "RESPONDER" })) }))}
-          >
-            <Plus />
-            Add a member
-          </Menu>
-        </div>
-      )}
-    </section>
+    </Group>
   );
 }
 

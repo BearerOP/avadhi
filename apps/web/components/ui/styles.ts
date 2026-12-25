@@ -18,5 +18,9 @@ export const button = {
   danger: `${base} bg-gradient-to-b from-red-500 to-red-600 text-white [text-shadow:0_1px_0_rgb(0_0_0/0.2)] shadow-[inset_0_1px_0_rgb(255_255_255/0.3),0_2px_0_#991b1b,0_5px_10px_-2px_rgb(220_38_38/0.4)] hover:brightness-[1.06] active:shadow-[inset_0_1px_3px_rgb(0_0_0/0.25),0_0_0_#991b1b]`,
 };
 
+// Added to a button in a bar or beside a heading. It has to win over the size
+// every button starts with; a phone keeps the taller one for the thumb.
+export const small = "h-8! px-3! max-md:h-9!";
+
 export const inputClass =
   "h-10 w-full rounded-lg border border-border bg-transparent px-3 text-sm text-foreground outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-muted-foreground/70 focus:border-brand focus:ring-2 focus:ring-brand/20 aria-[invalid=true]:border-red-500 aria-[invalid=true]:ring-red-500/20";

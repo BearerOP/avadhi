@@ -7,6 +7,7 @@ import { send } from "../../lib/api";
 import { timeAgo } from "../../lib/format";
 import { ORG_ROLES, orgRoleName, teamRoleName, useOrg, useOrgSlug, type OrgRole, type PeopleDto } from "../../lib/org";
 import { useNow } from "../../lib/use-data";
+import { SettingsPage, type Frame } from "../app/Settings";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 import Avatar from "../ui/Avatar";
 import Menu from "../ui/Menu";
@@ -16,7 +17,7 @@ import InviteDialog from "./InviteDialog";
 
 export const failed = (error: unknown) => toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
 
-export default function Members({ people, onChanged }: { people: PeopleDto; onChanged: () => Promise<unknown> }) {
+export default function Members({ people, onChanged, frame }: { people: PeopleDto; onChanged: () => Promise<unknown>; frame: Frame }) {
   const slug = useOrgSlug();
   const org = useOrg();
   const now = useNow();
@@ -41,20 +42,21 @@ export default function Members({ people, onChanged }: { people: PeopleDto; onCh
   };
 
   return (
-    <>
-      <div className="mb-4 flex min-h-9 flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-semibold">
-          Members <span className="ml-1 text-sm font-normal tabular-nums text-muted-foreground">{people.members.length}</span>
-        </h2>
-        {mayInvite && (
+    <SettingsPage
+      {...frame}
+      actions={
+        mayInvite && (
           <button type="button" className={button.primary} onClick={() => setInviting(true)}>
             <Plus />
             Invite
           </button>
-        )}
-      </div>
-
-      <ul className="divide-y divide-border rounded-2xl border border-border bg-surface">
+        )
+      }
+    >
+      <h2 className="mb-3 text-[15px] font-semibold">
+        Members <span className="ml-1 text-sm font-normal tabular-nums text-muted-foreground">{people.members.length}</span>
+      </h2>
+      <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
         {people.members.map((member) => {
           const teams = people.teams.flatMap((team) => {
             const role = team.members.find((entry) => entry.id === member.id)?.role;
@@ -63,7 +65,7 @@ export default function Members({ people, onChanged }: { people: PeopleDto; onCh
           // Only an owner touches owners, and the last one stays.
           const editable = people.canManage && (member.role !== "OWNER" || (people.canOwn && owners > 1));
           return (
-            <li key={member.id} className="flex items-center gap-3 px-4 py-3 sm:px-5">
+            <li key={member.id} className="flex items-center gap-3 px-4 py-3">
               <Avatar name={member.name} email={member.email} image={member.image} className="size-9 text-xs" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium" title={member.name ?? member.email}>
@@ -107,14 +109,14 @@ export default function Members({ people, onChanged }: { people: PeopleDto; onCh
 
       {people.invitations.length > 0 && (
         <>
-          <h2 className="mb-4 mt-10 text-base font-semibold">
+          <h2 className="mb-3 mt-10 text-[15px] font-semibold">
             Invited <span className="ml-1 text-sm font-normal tabular-nums text-muted-foreground">{people.invitations.length}</span>
           </h2>
-          <ul className="divide-y divide-border rounded-2xl border border-border bg-surface">
+          <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
             {people.invitations.map((invitation) => {
               const expired = now > 0 && new Date(invitation.expiresAt).getTime() < now;
               return (
-                <li key={invitation.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5">
+                <li key={invitation.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
                   <div className="min-w-0 flex-1 basis-56">
                     <p className="truncate text-sm font-medium" title={invitation.email}>
                       {invitation.email}
@@ -163,6 +165,6 @@ export default function Members({ people, onChanged }: { people: PeopleDto; onCh
           toast.success("Removed");
         }}
       />
-    </>
+    </SettingsPage>
   );
 }

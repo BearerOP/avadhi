@@ -21,7 +21,13 @@ export default function Dialog({ open, onClose, title, description, children }: 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      // The browser goes to the first control, which is Close. A field that
+      // asked for the focus (autoFocus, see Field) could not have it earlier:
+      // the dialog was still hidden.
+      dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }
     if (!open && dialog.open) dialog.close();
   }, [open]);
 

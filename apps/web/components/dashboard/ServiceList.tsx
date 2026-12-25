@@ -2,31 +2,31 @@
 
 import { useCallback, useState } from "react";
 import Link from "next/link";
-import { Bell, Check, ChevronRight, Minus, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Bell, Check, Minus, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useApi, useNow, useOverview } from "../../lib/use-data";
-import { useOrgPath, useOrgSlug } from "../../lib/org";
+import { useIncidents, useNow, useOverview } from "../../lib/use-data";
+import { useOrgPath } from "../../lib/org";
 import { matches, useMonitorFilter } from "../../lib/monitor-filter";
 import { formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { groupByProject, type ProjectGroup, type ServiceSummary } from "../../lib/types";
 import { ApiError, send } from "../../lib/api";
 import { isHttp, kindOf } from "../../lib/monitor";
+import Page, { GroupBar } from "../app/Page";
 import Dialog from "../ui/Dialog";
 import Menu from "../ui/Menu";
 import { Field } from "../ui/controls";
 import ConfirmDialog from "./ConfirmDialog";
 import EscalationDialog from "./EscalationDialog";
-import { IncidentRows, type IncidentPage } from "../incident/IncidentList";
+import { IncidentRows } from "../incident/IncidentList";
 import { BulkBar, FilterBar } from "./MonitorTools";
 import { StatusDot } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
-import { button } from "../ui/styles";
-import { ServiceIndex } from "./DashboardIndex";
+import { button, small } from "../ui/styles";
 
 // One grid for the header, the rows and the placeholders, so the columns
 // cannot drift apart and loading does not move anything.
 const GRID =
-  "grid items-center gap-x-5 gap-y-3 px-4 sm:px-5 grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_4.5rem_4.5rem_1rem]";
+  "grid items-center gap-x-6 gap-y-3 px-4 md:px-6 grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_4.5rem_4.5rem]";
 
 export default function ServiceList() {
   const { data, error, isLoading, mutate } = useOverview();
@@ -35,8 +35,7 @@ export default function ServiceList() {
   const [renaming, setRenaming] = useState<ProjectGroup | null>(null);
   const [removing, setRemoving] = useState<ProjectGroup | null>(null);
   const [alerts, setAlerts] = useState<string | null>(null);
-  const slug = useOrgSlug();
-  const incidents = useApi<IncidentPage>(slug ? `/incident?org=${encodeURIComponent(slug)}` : null, { refreshInterval: 30_000 });
+  const incidents = useIncidents();
   const open = incidents.data?.open.filter((incident) => !incident.test) ?? [];
   // Pausing closes incidents, so both lists are read again.
   const reload = () => Promise.all([mutate(), incidents.mutate()]);
@@ -62,7 +61,10 @@ export default function ServiceList() {
           groups: groups
             .filter((group) => group.project.teamId === team.id)
             .map((group) => ({ group, shown: active ? group.services.filter((service) => matches(service, group, filter)) : group.services }))
-            .filter(({ shown }) => shown.length > 0),
+            .filter(({ shown }) => shown.length > 0)
+            // A monitor of its own comes before the projects, or it would
+            // read as the last one of the project above it.
+            .sort((a, b) => Number(b.group.single) - Number(a.group.single)),
         }))
         .filter((entry) => entry.groups.length > 0)
     : [];
@@ -82,39 +84,35 @@ export default function ServiceList() {
   const paused = services?.filter((service) => service.status === "paused").length ?? 0;
 
   return (
-    <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-8 sm:px-6 sm:pt-10">
-      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight">Monitors</h1>
-          <p className="mt-1 flex min-h-5 items-center gap-2 text-sm text-muted-foreground">
-            {services === undefined ? (
-              !error && <span className="h-3.5 w-44 animate-pulse rounded bg-foreground/[0.07]" />
-            ) : services.length === 0 ? (
-              "Nothing is being monitored yet."
-            ) : reporting.length === 0 ? (
-              paused === services.length ? "Everything is paused." : "Waiting for the first checks."
-            ) : (
-              <>
-                <StatusDot state={down.length ? "down" : "up"} pulse />
-                <span className="truncate">
-                  {down.length === 0
-                    ? reporting.length === 1 ? "The monitor is up" : `All ${reporting.length} monitors are up`
-                    : `${down.length} of ${reporting.length} ${reporting.length === 1 ? "monitor is" : "monitors are"} down`}
-                  {paused > 0 && ` · ${paused} paused`}
-                  <span className="max-sm:hidden">{data && now ? ` · updated ${timeAgo(data.generatedAt, now)}` : ""}</span>
-                </span>
-              </>
-            )}
-          </p>
-        </div>
-        {mayAdd && (
-          <Link href={path("/new")} className={button.primary}>
+    <Page
+      title="Monitors"
+      body="full"
+      note={
+        services && services.length > 0 && (
+          <>
+            {reporting.length > 0 && <StatusDot state={down.length ? "down" : "up"} pulse />}
+            <span className="truncate">
+              {reporting.length === 0
+                ? paused === services.length ? "Everything is paused" : "Waiting for the first checks"
+                : down.length === 0
+                  ? reporting.length === 1 ? "The monitor is up" : `All ${reporting.length} are up`
+                  : `${down.length} of ${reporting.length} ${down.length === 1 ? "is" : "are"} down`}
+              {paused > 0 && paused < services.length && ` · ${paused} paused`}
+              <span className="max-lg:hidden">{data && now ? ` · updated ${timeAgo(data.generatedAt, now)}` : ""}</span>
+            </span>
+          </>
+        )
+      }
+      actions={
+        mayAdd && (
+          // A phone has the same button in the bar above.
+          <Link href={path("/new")} className={`${button.primary} ${small} max-md:hidden`}>
             <Plus />
             Add monitor
           </Link>
-        )}
-      </div>
-
+        )
+      }
+    >
       {open.length > 0 && <IncidentRows title={open.length === 1 ? "Open incident" : "Open incidents"} rows={open} now={now} />}
 
       {services && services.length > 1 && (
@@ -128,18 +126,23 @@ export default function ServiceList() {
       )}
 
       {services && services.length > 0 && lists.length === 0 ? (
-        <div className="mt-4 rounded-2xl border border-dashed border-border px-5 py-14 text-center">
+        <div className="px-5 py-20 text-center">
           <p className="text-sm text-muted-foreground">{filter.show === "down" && !filter.q && !filter.kind && !filter.project ? "Nothing is down." : "No monitor matches."}</p>
           <button type="button" className={`${button.secondary} mt-4`} onClick={clear}>
             Show all
           </button>
         </div>
       ) : services && services.length > 0 ? (
-        lists.map(({ team, groups: owned }, index) => (
-          <div key={team.id} className={index === 0 && services.length > 1 ? "mt-4" : "mt-6"}>
-            {data!.teams.length > 1 && <h2 className="mb-2.5 truncate text-sm font-medium text-muted-foreground">{team.name}</h2>}
-            <Panel label={data!.teams.length > 1 ? `Monitors of ${team.name}` : "Monitors"}>
-              <ul className="divide-y divide-border">
+        <>
+          <Columns />
+          {lists.map(({ team, groups: owned }) => (
+            <section key={team.id} aria-label={data!.teams.length > 1 ? `Monitors of ${team.name}` : "Monitors"}>
+              {data!.teams.length > 1 && (
+                <h2 className="truncate border-b border-border px-4 pb-2 pt-5 text-[13px] font-medium text-muted-foreground md:px-6" title={team.name}>
+                  {team.name}
+                </h2>
+              )}
+              <ul>
                 {owned.map(({ group, shown }) =>
                   group.single ? (
                     <Row key={group.project.id} service={group.services[0]!} picker={pickerFor(team.id)} />
@@ -167,48 +170,48 @@ export default function ServiceList() {
                   )
                 )}
               </ul>
-            </Panel>
-          </div>
-        ))
-      ) : (
-        <div className="mt-6">
-          <Panel label="Monitors">
-            {services ? (
-              <div className="px-5 py-16 text-center">
-                <p className="text-base font-medium text-foreground">{mayAdd ? "Add your first monitor" : "No monitors yet"}</p>
-                <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
-                  {mayAdd ? "Give Avadhi an address. It is checked around the clock, and its history builds up here." : "Your teams have none yet, or you are not in a team. An admin can add you to one."}
-                </p>
-                {mayAdd && (
-                  <Link href={path("/new")} className={`${button.primary} mt-5`}>
-                    <Plus />
-                    Add monitor
-                  </Link>
-                )}
-              </div>
-            ) : error ? (
-              <div className="px-5 py-14 text-center">
-                <p className="text-sm text-foreground">{error.message ?? "The monitors could not be loaded."}</p>
-                <button type="button" className={`${button.secondary} mt-4`} onClick={() => mutate()}>
-                  Try again
-                </button>
-              </div>
-            ) : (
-              isLoading && Array.from({ length: 4 }, (_, index) => <RowSkeleton key={index} />)
+            </section>
+          ))}
+          <p className="px-4 pt-4 text-xs text-muted-foreground text-pretty md:px-6">
+            Uptime is the share of checks that passed in the last 30 days. Response is the average of the last 24 hours.
+          </p>
+        </>
+      ) : services ? (
+        <div className="grid flex-1 place-items-center px-5 py-24 text-center">
+          <div>
+            <p className="text-base font-medium text-foreground">{mayAdd ? "Add your first monitor" : "No monitors yet"}</p>
+            <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
+              {mayAdd ? "Give Avadhi an address. It is checked around the clock, and its history builds up here." : "Your teams have none yet, or you are not in a team. An admin can add you to one."}
+            </p>
+            {mayAdd && (
+              <Link href={path("/new")} className={`${button.primary} mt-5`}>
+                <Plus />
+                Add monitor
+              </Link>
             )}
-          </Panel>
+          </div>
         </div>
-      )}
-
-      {services && services.length > 0 && (
-        <p className="mt-3 text-xs text-muted-foreground">
-          Uptime is the share of checks that passed in the last 30 days. Response is the average of the last 24 hours.
-        </p>
+      ) : error ? (
+        <div className="px-5 py-24 text-center">
+          <p className="text-sm text-foreground">{error.message ?? "The monitors could not be loaded."}</p>
+          <button type="button" className={`${button.secondary} mt-4`} onClick={() => mutate()}>
+            Try again
+          </button>
+        </div>
+      ) : (
+        isLoading && (
+          <>
+            <div className="h-[calc(3.25rem+1px)] border-b border-border" />
+            <Columns />
+            {Array.from({ length: 6 }, (_, index) => (
+              <RowSkeleton key={index} />
+            ))}
+          </>
+        )
       )}
 
       {selecting && data && <BulkBar overview={data} ids={chosen} onDone={stopSelecting} onChanged={reload} />}
 
-      <ServiceIndex />
       <EscalationDialog projectId={alerts} onClose={() => setAlerts(null)} />
       <RenameProject group={renaming} onClose={() => setRenaming(null)} onSaved={() => mutate()} />
       <ConfirmDialog
@@ -224,25 +227,19 @@ export default function ServiceList() {
           await reload();
         }}
       />
-    </main>
+    </Page>
   );
 }
 
-/** The card a list of monitors sits in, with its column names. */
-function Panel({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <section className="overflow-clip rounded-2xl border border-border bg-surface" aria-label={label}>
-      <div className={`${GRID} hidden h-10 border-b border-border text-xs text-muted-foreground md:grid`}>
-        <span>Monitor</span>
-        <span>Last 90 days</span>
-        <span className="text-right">Uptime</span>
-        <span className="text-right">Response</span>
-        <span />
-      </div>
-      {children}
-    </section>
-  );
-}
+/** The names of the columns, over the whole list. */
+const Columns = () => (
+  <div className={`${GRID} hidden h-9 border-b border-border text-xs text-muted-foreground lg:grid`} aria-hidden="true">
+    <span>Monitor</span>
+    <span>Last 90 days</span>
+    <span className="text-right">Uptime</span>
+    <span className="text-right">Response</span>
+  </div>
+);
 
 const ICON_BUTTON =
   "grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 [&_svg]:size-4";
@@ -279,7 +276,7 @@ function ProjectRows({ group, shown, picker, canOperate, onPause, onAlerts, onRe
   const chosen = picker ? ids.filter((id) => picker.picked.has(id)).length : 0;
   return (
     <li>
-      <div className="relative flex h-12 items-center gap-2.5 bg-foreground/[0.025] pl-4 pr-2 sm:pl-5 sm:pr-3">
+      <GroupBar className="max-md:pr-2 md:pr-4">
         {picker?.allowed && (
           <button
             type="button"
@@ -293,7 +290,7 @@ function ProjectRows({ group, shown, picker, canOperate, onPause, onAlerts, onRe
           </button>
         )}
         <StatusDot state={state} />
-        <h3 className="min-w-0 truncate text-sm font-semibold text-foreground" title={project.name}>
+        <h3 className="min-w-0 truncate text-[13px] font-medium text-foreground" title={project.name}>
           {project.name}
         </h3>
         <p className="shrink-0 text-xs text-muted-foreground">
@@ -321,8 +318,8 @@ function ProjectRows({ group, shown, picker, canOperate, onPause, onAlerts, onRe
             </Menu>
           </div>
         )}
-      </div>
-      <ul className="divide-y divide-border border-t border-border">
+      </GroupBar>
+      <ul>
         {shown.map((service) => (
           <Row key={service.id} service={service} picker={picker} nested />
         ))}
@@ -376,7 +373,7 @@ function RenameForm({ group, onClose, onSaved }: { group: ProjectGroup; onClose:
   );
 }
 
-const ROW = `${GRID} group w-full py-3.5 text-left outline-none transition-colors duration-150 hover:bg-foreground/[0.025] focus-visible:bg-foreground/[0.04]`;
+const ROW = `${GRID} w-full border-b border-border py-2.5 text-left outline-none transition-colors duration-150 hover:bg-foreground/[0.025] focus-visible:bg-foreground/[0.04]`;
 
 /** A monitor: a link to its page, or while selecting, a box to tick. */
 function Row({ service, picker, nested = false }: { service: ServiceSummary; picker: Picker | null; nested?: boolean }) {
@@ -410,15 +407,14 @@ function Row({ service, picker, nested = false }: { service: ServiceSummary; pic
         </div>
 
         {/* On phones the figures sit beside the name and the bars take a row. */}
-        <p className="text-right font-mono text-sm text-foreground md:hidden">
+        <p className="text-right font-mono text-sm text-foreground lg:hidden">
           {service.status === "pending" || service.status === "paused" ? <span className="font-sans text-xs text-muted-foreground">{service.status === "paused" ? "Paused" : "Pending"}</span> : formatPercent(service.uptime.d30)}
         </p>
 
-        <UptimeBars days={service.days} size="sm" className={`col-span-2 md:col-span-1 ${service.status === "paused" ? "opacity-50" : ""}`} />
+        <UptimeBars days={service.days} size="sm" className={`col-span-2 lg:col-span-1 ${service.status === "paused" ? "opacity-50" : ""}`} />
 
-        <p className="hidden text-right font-mono text-sm text-foreground md:block">{formatPercent(service.uptime.d30)}</p>
-        <p className="hidden text-right font-mono text-sm text-muted-foreground md:block">{formatMs(service.avgResponseMs)}</p>
-        <ChevronRight className="hidden size-4 text-muted-foreground/60 transition-transform duration-150 group-hover:translate-x-0.5 md:block" />
+        <p className="hidden text-right font-mono text-sm text-foreground lg:block">{formatPercent(service.uptime.d30)}</p>
+        <p className="hidden text-right font-mono text-sm text-muted-foreground lg:block">{formatMs(service.avgResponseMs)}</p>
       </>
   );
   return (
@@ -445,7 +441,7 @@ function Row({ service, picker, nested = false }: { service: ServiceSummary; pic
 
 function RowSkeleton() {
   return (
-    <div className={`${GRID} animate-pulse border-b border-border py-3.5 last:border-b-0`}>
+    <div className={`${GRID} animate-pulse border-b border-border py-2.5`}>
       <div className="flex items-start gap-2.5">
         <span className="mt-[7px] size-2 rounded-full bg-foreground/10" />
         <div>
@@ -453,11 +449,10 @@ function RowSkeleton() {
           <div className="my-[2px] h-3 w-36 rounded bg-foreground/[0.07]" />
         </div>
       </div>
-      <div className="h-3.5 w-12 justify-self-end rounded bg-foreground/10 md:hidden" />
-      <div className="col-span-2 h-6 rounded-[3px] bg-foreground/[0.07] md:col-span-1" />
-      <div className="hidden h-3.5 w-12 justify-self-end rounded bg-foreground/10 md:block" />
-      <div className="hidden h-3.5 w-12 justify-self-end rounded bg-foreground/[0.07] md:block" />
-      <span className="hidden md:block" />
+      <div className="h-3.5 w-12 justify-self-end rounded bg-foreground/10 lg:hidden" />
+      <div className="col-span-2 h-6 rounded-[3px] bg-foreground/[0.07] lg:col-span-1" />
+      <div className="hidden h-3.5 w-12 justify-self-end rounded bg-foreground/10 lg:block" />
+      <div className="hidden h-3.5 w-12 justify-self-end rounded bg-foreground/[0.07] lg:block" />
     </div>
   );
 }

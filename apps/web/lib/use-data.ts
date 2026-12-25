@@ -6,6 +6,7 @@ import { useSession } from "next-auth/react";
 import useSWR, { type SWRConfiguration } from "swr";
 import { api } from "./api";
 import { clearSavedData, readEntry, rememberUser, rememberedUser, writeEntry } from "./data-cache";
+import type { IncidentPage } from "./alerts";
 import type { Overview, RangeKey, MonitorDetail, ServiceSummary, StatusPageDto } from "./types";
 
 const noop = () => () => {};
@@ -79,6 +80,14 @@ export function useStatusPages() {
   const query = useOrgQuery();
   return useApi<StatusPageDto[]>(query && `/status-page${query}`);
 }
+
+/** The organization's incidents: the open ones, and the latest that are over. */
+export function useIncidents(refreshInterval = 30_000) {
+  const query = useOrgQuery();
+  return useApi<IncidentPage>(query && `/incident${query}`, { refreshInterval });
+}
+
+export const useOpenIncidents = () => useIncidents().data?.open.filter((incident) => !incident.test) ?? [];
 
 /** The current time, refreshed so "3 min ago" keeps counting. 0 until mounted. */
 export function useNow(everyMs = 30_000) {

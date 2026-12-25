@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, send } from "../../lib/api";
 import { useOrgs } from "../../lib/org";
+import { ActionRow } from "../app/Settings";
 import Dialog from "../ui/Dialog";
 import { BusyLabel, Field } from "../ui/controls";
 import { button } from "../ui/styles";
@@ -19,19 +21,17 @@ export default function DeleteOrg({ slug, name }: { slug: string; name: string }
   const [busy, setBusy] = useState(false);
 
   return (
-    <section className="mt-10 border-t border-border pt-6">
-      <h2 className="text-sm font-medium">Delete {name}</h2>
-      <p className="mt-1 text-sm text-muted-foreground text-pretty">Its teams, monitors, history and status pages are removed for everyone.</p>
+    <ActionRow icon={Trash2} title={`Delete ${name}`} description="Its teams, monitors, history and status pages are removed for everyone.">
       <button
         type="button"
-        className={`${button.danger} mt-3`}
+        className={button.danger}
         onClick={() => {
           setTyped("");
           setProblem("");
           setOpen(true);
         }}
       >
-        Delete organization
+        Delete
       </button>
       <Dialog open={open} onClose={() => setOpen(false)} title={`Delete ${name}?`} description="Its monitors stop, its status pages go offline, and its history is gone. This cannot be undone.">
         <form
@@ -66,6 +66,6 @@ export default function DeleteOrg({ slug, name }: { slug: string; name: string }
           </div>
         </form>
       </Dialog>
-    </section>
+    </ActionRow>
   );
 }

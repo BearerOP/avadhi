@@ -276,9 +276,26 @@ dialog.av-dialog[open]::backdrop {
   }
 }
 
-/* The phone's tab bar covers the end of the page; the footer makes room. */
+/*
+ * Inside an organization there are three layers: the ground, which holds the
+ * sidebar; the page, one panel laid on it; and cards on the page. The values
+ * are set on the body, so lists and dialogs in the top layer have them too.
+ */
+body:has([data-app-shell]) {
+  --ground: #f3f3f4;
+  --page: #fcfcfc;
+  --surface: #ffffff;
+}
+
+.dark body:has([data-app-shell]) {
+  --ground: #080808;
+  --page: #101011;
+  --surface: #171718;
+}
+
+/* The phone's tab bar covers the end of the page, so the page makes room. */
 @media (width < 48rem) {
-  body:has([data-tab-bar]) footer {
+  [data-app-shell] main {
     padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
   }
 }

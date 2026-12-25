@@ -54,6 +54,12 @@ export interface ProjectAlerts extends Choices {
   teamLevels: LevelWho[];
 }
 
+export interface IncidentPage {
+  open: IncidentRow[];
+  past: IncidentRow[];
+  more: boolean;
+}
+
 export interface IncidentRow {
   id: string;
   test: boolean;

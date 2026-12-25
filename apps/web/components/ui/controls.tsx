@@ -28,6 +28,7 @@ export function Field({ label, hint, error, prefix, className = "", ...input }: 
             id={id}
             aria-invalid={Boolean(error)}
             aria-describedby={`${id}-note`}
+            data-autofocus={input.autoFocus || undefined}
             className="h-full min-w-0 flex-1 bg-transparent pr-3 font-mono text-[13px] text-foreground outline-none"
             {...input}
           />
@@ -37,6 +38,7 @@ export function Field({ label, hint, error, prefix, className = "", ...input }: 
           id={id}
           aria-invalid={Boolean(error)}
           aria-describedby={`${id}-note`}
+          data-autofocus={input.autoFocus || undefined}
           className={inputClass}
           {...input}
         />

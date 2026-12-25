@@ -20,9 +20,8 @@ export const useUsage = () => {
 export default function Usage() {
   const { data } = useUsage();
   return (
-    <section className="mt-10 border-t border-border pt-6">
-      <h2 className="text-sm font-medium">Usage</h2>
-      <dl className="mt-3 space-y-3">
+    <section aria-label="Usage">
+      <dl className="space-y-5 rounded-xl border border-border bg-surface px-4 py-5">
         {ROWS.map(({ key, label }) => {
           const row = data?.[key];
           const share = row ? Math.min(1, row.used / row.limit) : 0;

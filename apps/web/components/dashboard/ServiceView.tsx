@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { toast } from "sonner";
-import { ArrowLeft, Bell, BellRing, Download, ExternalLink, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
+import { Bell, BellRing, Download, ExternalLink, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useApi, useNow, useOverview, useServiceDetail } from "../../lib/use-data";
 import { useOrgPath } from "../../lib/org";
 import EscalationDialog from "./EscalationDialog";
@@ -18,11 +18,13 @@ import { everyText, isHttp, kindOf } from "../../lib/monitor";
 import { StatusDot, STATE_LABEL } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import ResponseChart from "../uptime/ResponseChart";
+import Page from "../app/Page";
+import Menu from "../ui/Menu";
 import { Segmented } from "../ui/controls";
-import { button } from "../ui/styles";
+import { button, small } from "../ui/styles";
 import ConfirmDialog from "./ConfirmDialog";
 import SitePreview from "./SitePreview";
-import { PageOutline, ServiceIndex } from "./DashboardIndex";
+import PageOutline from "./PageOutline";
 
 const RANGE_OPTIONS = RANGE_KEYS.map((value) => ({ value, label: value }));
 const RANGE_WORDS: Record<RangeKey, string> = {
@@ -34,7 +36,7 @@ const RANGE_WORDS: Record<RangeKey, string> = {
 
 export default function ServiceView({ id }: { id: string }) {
   const [range, setRange] = useState<RangeKey>("24h");
-  const { data, error, isValidating, mutate } = useServiceDetail(id, range);
+  const { data, error, mutate } = useServiceDetail(id, range);
   const { data: overview } = useOverview();
   const { mutate: mutateAll } = useSWRConfig();
   const router = useRouter();
@@ -55,7 +57,7 @@ export default function ServiceView({ id }: { id: string }) {
     if (error) {
       const missing = error.status === 404;
       return (
-        <Shell id={id}>
+        <Shell>
           <div className="py-24 text-center">
             <p className="text-base font-medium">{missing ? "This monitor does not exist" : "The monitor could not be loaded"}</p>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -71,7 +73,7 @@ export default function ServiceView({ id }: { id: string }) {
       );
     }
     return (
-      <Shell id={id}>
+      <Shell>
         <ViewSkeleton />
       </Shell>
     );
@@ -86,90 +88,84 @@ export default function ServiceView({ id }: { id: string }) {
   const projectName = overview?.projects?.find((project) => project.id === service.projectId)?.name;
 
   return (
-    <Shell id={id}>
-      <section id="overview" data-outline="Overview">
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
-        <div className="min-w-0">
-          {projectName && projectName !== service.name && (
-            <p className="mb-1 truncate text-sm text-muted-foreground" title={projectName}>
-              {projectName}
-            </p>
-          )}
-          <h1 className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
-            <StatusDot state={service.status} pulse />
-            <span className="truncate" title={service.name}>
-              {service.name}
-            </span>
-          </h1>
-          <p className="mt-1 flex max-w-full flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
-            {isHttp(service.type) ? (
-              <a href={service.url} target="_blank" rel="noreferrer" title={service.url} className="inline-flex min-w-0 max-w-full items-center gap-1 transition-colors hover:text-foreground">
-                <span className="truncate">{hostOf(service.url)}</span>
-                <ExternalLink className="size-3.5 shrink-0" />
-              </a>
-            ) : (
-              <span className="truncate">{hostOf(service.url)}</span>
-            )}
-            <span>
-              · {kindOf(service.type)}, {everyText(service.intervalSeconds)}
-            </span>
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1">
-          <IconButton
-            label="Refresh"
-            onClick={async () => {
-              await mutate();
-              toast.success("Up to date");
-            }}
-          >
-            <RefreshCw className={isValidating ? "animate-spin" : ""} />
-          </IconButton>
-          <IconButton label="Download the recent checks as CSV" onClick={() => downloadCsv(service.name, checks)} disabled={!checks.length}>
-            <Download />
-          </IconButton>
+    <Shell
+      project={projectName && projectName !== service.name ? { id: service.projectId!, name: projectName } : undefined}
+      title={
+        <>
+          <StatusDot state={service.status} pulse />
+          <span className="truncate" title={service.name}>
+            {service.name}
+          </span>
+        </>
+      }
+      actions={
+        <>
           {service.projectId && canOperate && (
             <IconButton label="Alerts and escalation" onClick={() => setAlerts(true)}>
               <Bell />
             </IconButton>
           )}
-          {canOperate && alerting.data?.who && (
-            <IconButton label="Send a test alert" onClick={() => setTesting(true)}>
-              <BellRing />
+          {canOperate && service.paused?.by !== "project" && (
+            <IconButton
+              label={service.paused ? "Resume" : "Pause"}
+              onClick={async () => {
+                try {
+                  await send("PUT", `/website/${service.id}/paused`, { paused: !service.paused });
+                  toast.success(service.paused ? "Monitored again" : "Paused. It is not checked and alerts nobody.");
+                  await Promise.all([mutate(), refreshLists()]);
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
+                }
+              }}
+            >
+              {service.paused ? <Play /> : <Pause />}
             </IconButton>
           )}
           {canOperate && (
-            <>
-              {service.paused?.by !== "project" && (
-                <IconButton
-                  label={service.paused ? "Resume" : "Pause"}
-                  onClick={async () => {
-                    try {
-                      await send("PUT", `/website/${service.id}/paused`, { paused: !service.paused });
-                      toast.success(service.paused ? "Monitored again" : "Paused. It is not checked and alerts nobody.");
-                      await Promise.all([mutate(), refreshLists()]);
-                    } catch (error) {
-                      toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
-                    }
-                  }}
-                >
-                  {service.paused ? <Play /> : <Pause />}
-                </IconButton>
-              )}
-              <IconButton label="Edit" onClick={() => router.push(path(`/m/${service.id}/edit`))}>
-                <Pencil />
-              </IconButton>
-              <IconButton label="Delete" onClick={() => setDeleting(true)}>
-                <Trash2 />
-              </IconButton>
-            </>
+            <IconButton label="Edit" onClick={() => router.push(path(`/m/${service.id}/edit`))}>
+              <Pencil />
+            </IconButton>
           )}
-        </div>
-      </div>
+          <Menu
+            label="More"
+            align="end"
+            className={ICON}
+            items={[
+              {
+                label: "Refresh",
+                icon: <RefreshCw />,
+                onSelect: async () => {
+                  await mutate();
+                  toast.success("Up to date");
+                },
+              },
+              ...(checks.length ? [{ label: "Download recent checks", icon: <Download />, onSelect: () => downloadCsv(service.name, checks) }] : []),
+              ...(canOperate && alerting.data?.who ? [{ label: "Send a test alert", icon: <BellRing />, onSelect: () => setTesting(true) }] : []),
+              ...(canOperate ? [{ label: "Delete monitor", icon: <Trash2 />, danger: true, separated: true, onSelect: () => setDeleting(true) }] : []),
+            ]}
+          >
+            <MoreHorizontal />
+          </Menu>
+        </>
+      }
+    >
+      <section id="overview" data-outline="Overview">
+      <p className="flex max-w-full flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground">
+        {isHttp(service.type) ? (
+          <a href={service.url} target="_blank" rel="noreferrer" title={service.url} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md text-foreground outline-none transition-colors hover:text-brand-strong focus-visible:ring-2 focus-visible:ring-brand/50">
+            <span className="truncate">{hostOf(service.url)}</span>
+            <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+          </a>
+        ) : (
+          <span className="truncate text-foreground">{hostOf(service.url)}</span>
+        )}
+        <span>
+          · {kindOf(service.type)}, {everyText(service.intervalSeconds)}
+        </span>
+      </p>
 
       <p
-        className={`mt-5 rounded-xl border px-4 py-3 text-sm ${
+        className={`mt-4 rounded-xl border px-4 py-3 text-sm ${
           service.status === "down"
             ? "border-red-500/30 bg-red-500/[0.06] text-foreground"
             : "border-border bg-surface text-muted-foreground"
@@ -203,13 +199,13 @@ export default function ServiceView({ id }: { id: string }) {
             {alerting.data.open.acknowledgedAt ? ` · ${alerting.data.open.acknowledgedBy ?? "someone"} is on it` : ""}
           </p>
           <div className="flex gap-2">
-          <Link href={path(`/incidents/${alerting.data.open.id}`)} className={`${button.ghost} h-8 px-3`}>
+          <Link href={path(`/incidents/${alerting.data.open.id}`)} className={`${button.ghost} ${small}`}>
             View incident
           </Link>
           {canOperate && !alerting.data.open.acknowledgedAt && (
             <button
               type="button"
-              className={`${button.secondary} h-8 px-3.5`}
+              className={`${button.secondary} ${small}`}
               onClick={async () => {
                 try {
                   await send("POST", `/incident/${alerting.data!.open!.id}/ack`);
@@ -309,7 +305,7 @@ export default function ServiceView({ id }: { id: string }) {
               </table>
             </div>
             {checks.length > 12 && (
-              <button type="button" className={`${button.ghost} -ml-3 mt-2 h-8 px-3 text-[13px]`} onClick={() => setAllChecks((value) => !value)}>
+              <button type="button" className={`${button.ghost} -ml-3 mt-2 ${small} text-[13px]`} onClick={() => setAllChecks((value) => !value)}>
                 {allChecks ? "Show fewer" : `Show all ${checks.length}`}
               </button>
             )}
@@ -336,21 +332,13 @@ export default function ServiceView({ id }: { id: string }) {
   );
 }
 
-function Shell({ id, children }: { id: string; children: React.ReactNode }) {
+function Shell({ title = "Monitor", project, actions, children }: { title?: React.ReactNode; project?: { id: string; name: string }; actions?: React.ReactNode; children: React.ReactNode }) {
   const path = useOrgPath();
   return (
-    <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-6 sm:px-6 sm:pt-8">
-      <Link
-        href={path()}
-        className="-ml-1 mb-5 inline-flex items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50"
-      >
-        <ArrowLeft className="size-4" />
-        Monitors
-      </Link>
+    <Page title={title} crumbs={[{ label: "Monitors", href: path() }, ...(project ? [{ label: project.name, href: path(`?project=${project.id}`) }] : [])]} actions={actions}>
       {children}
-      <ServiceIndex currentId={id} />
       <PageOutline />
-    </main>
+    </Page>
   );
 }
 
@@ -384,13 +372,16 @@ interface OpenIncident {
   open: { id: string; startedAt: string; acknowledgedAt: string | null; acknowledgedBy: string | null; level: number; notified: number } | null;
 }
 
+const ICON =
+  "relative grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-[background-color,color,scale] duration-150 after:absolute after:-inset-1 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 max-md:size-9 [&_svg]:size-4";
+
 function IconButton({ label, children, ...props }: { label: string; children: React.ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
-      className="grid size-9 place-items-center rounded-full text-muted-foreground outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 active:scale-95 disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4"
+      className={ICON}
       {...props}
     >
       {children}
@@ -429,9 +420,8 @@ function IncidentRow({ incident, now }: { incident: Incident; now: number }) {
 function ViewSkeleton() {
   return (
     <div className="animate-pulse">
-      <div className="h-8 w-56 rounded bg-foreground/10" />
-      <div className="mt-2 h-4 w-40 rounded bg-foreground/[0.07]" />
-      <div className="mt-5 h-[46px] rounded-xl bg-foreground/[0.05]" />
+      <div className="h-5 w-56 rounded bg-foreground/10" />
+      <div className="mt-4 h-[46px] rounded-xl bg-foreground/[0.05]" />
       <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
         {Array.from({ length: 6 }, (_, index) => (
           <div key={index}>
