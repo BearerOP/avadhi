@@ -6,7 +6,7 @@ import { useSession } from "next-auth/react";
 import useSWR, { type SWRConfiguration } from "swr";
 import { api } from "./api";
 import { clearSavedData, readEntry, rememberUser, rememberedUser, writeEntry } from "./data-cache";
-import type { Overview, RangeKey, MonitorDetail, StatusPageDto } from "./types";
+import type { Overview, RangeKey, MonitorDetail, ServiceSummary, StatusPageDto } from "./types";
 
 const noop = () => () => {};
 
@@ -57,7 +57,10 @@ export function useApi<T>(path: string | null, config: SWRConfiguration<T> = {})
   return { ...swr, userId };
 }
 
-// Checks run every five minutes, so a minute between refreshes is plenty.
+// A minute between refreshes is plenty, except while a first check or a second
+// look is seconds away.
+const nextLook = (services: ServiceSummary[] | undefined) => (services?.some((service) => service.status === "pending" || service.confirming) ? 4_000 : 60_000);
+
 // The lists are those of the organization in the address.
 const useOrgQuery = () => {
   const org = useParams<{ org?: string }>()?.org;
@@ -66,11 +69,11 @@ const useOrgQuery = () => {
 
 export function useOverview() {
   const query = useOrgQuery();
-  return useApi<Overview>(query && `/website/overview${query}`, { refreshInterval: 60_000 });
+  return useApi<Overview>(query && `/website/overview${query}`, { refreshInterval: (data) => nextLook(data?.services) });
 }
 
 export const useServiceDetail = (id: string, range: RangeKey) =>
-  useApi<MonitorDetail>(`/website/${id}/summary?range=${range}`, { refreshInterval: 60_000 });
+  useApi<MonitorDetail>(`/website/${id}/summary?range=${range}`, { refreshInterval: (data) => nextLook(data && [data.service]) });
 
 export function useStatusPages() {
   const query = useOrgQuery();

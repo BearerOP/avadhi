@@ -5,7 +5,9 @@ export type {
   CheckRow,
   DayBucket,
   Incident,
+  MonitorType,
   OverallState,
+  PhaseTimes,
   PublicIncident,
   PublicService,
   PublicStatusPage,
@@ -28,6 +30,7 @@ export interface ProjectDto {
   id: string;
   name: string;
   teamId: string | null;
+  paused: boolean;
   createdAt: string;
 }
 
@@ -56,7 +59,7 @@ export function groupByProject(overview: Overview): ProjectGroup[] {
     let group = groups.get(key);
     if (!group) {
       // A service without a known project stands as its own.
-      group = { project: { id: key, name: service.name, teamId: null, createdAt: service.createdAt }, services: [], single: false };
+      group = { project: { id: key, name: service.name, teamId: null, paused: false, createdAt: service.createdAt }, services: [], single: false };
       groups.set(key, group);
     }
     group.services.push(service);

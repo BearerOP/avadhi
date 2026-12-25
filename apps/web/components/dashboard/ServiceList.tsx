@@ -2,21 +2,22 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Bell, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
+import { Bell, ChevronRight, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useNow, useOverview } from "../../lib/use-data";
 import { useOrgPath } from "../../lib/org";
 import { formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { groupByProject, type ProjectGroup, type ServiceSummary } from "../../lib/types";
 import { ApiError, send } from "../../lib/api";
+import { isHttp, kindOf } from "../../lib/monitor";
 import Dialog from "../ui/Dialog";
+import Menu from "../ui/Menu";
 import { Field } from "../ui/controls";
 import ConfirmDialog from "./ConfirmDialog";
 import EscalationDialog from "./EscalationDialog";
 import { StatusDot } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import { button } from "../ui/styles";
-import ServiceDialog from "./ServiceDialog";
 import { ServiceIndex } from "./DashboardIndex";
 
 // One grid for the header, the rows and the placeholders, so the columns
@@ -27,8 +28,7 @@ const GRID =
 export default function ServiceList() {
   const { data, error, isLoading, mutate } = useOverview();
   const now = useNow();
-  // false: closed. true: open, new project. A string: open, into that project.
-  const [adding, setAdding] = useState<boolean | string>(false);
+  const path = useOrgPath();
   const [renaming, setRenaming] = useState<ProjectGroup | null>(null);
   const [removing, setRemoving] = useState<ProjectGroup | null>(null);
   const [alerts, setAlerts] = useState<string | null>(null);
@@ -42,7 +42,8 @@ export default function ServiceList() {
     ? data.teams.map((team) => ({ team, groups: groups.filter((group) => group.project.teamId === team.id) })).filter((entry) => entry.groups.length > 0)
     : [];
   const down = services?.filter((service) => service.status === "down") ?? [];
-  const reporting = services?.filter((service) => service.status !== "pending") ?? [];
+  const reporting = services?.filter((service) => service.status === "up" || service.status === "down") ?? [];
+  const paused = services?.filter((service) => service.status === "paused").length ?? 0;
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 pb-20 pt-8 sm:px-6 sm:pt-10">
@@ -55,7 +56,7 @@ export default function ServiceList() {
             ) : services.length === 0 ? (
               "Nothing is being monitored yet."
             ) : reporting.length === 0 ? (
-              "Waiting for the first checks."
+              paused === services.length ? "Everything is paused." : "Waiting for the first checks."
             ) : (
               <>
                 <StatusDot state={down.length ? "down" : "up"} pulse />
@@ -63,6 +64,7 @@ export default function ServiceList() {
                   {down.length === 0
                     ? reporting.length === 1 ? "The monitor is up" : `All ${reporting.length} monitors are up`
                     : `${down.length} of ${reporting.length} ${reporting.length === 1 ? "monitor is" : "monitors are"} down`}
+                  {paused > 0 && ` · ${paused} paused`}
                   <span className="max-sm:hidden">{data && now ? ` · updated ${timeAgo(data.generatedAt, now)}` : ""}</span>
                 </span>
               </>
@@ -70,10 +72,10 @@ export default function ServiceList() {
           </p>
         </div>
         {mayAdd && (
-          <button type="button" className={button.primary} onClick={() => setAdding(true)}>
+          <Link href={path("/new")} className={button.primary}>
             <Plus />
             Add monitor
-          </button>
+          </Link>
         )}
       </div>
 
@@ -91,7 +93,16 @@ export default function ServiceList() {
                       key={group.project.id}
                       group={group}
                       canOperate={operable.has(team.id)}
-                      onAdd={() => setAdding(group.project.id)}
+                      onPause={async () => {
+                        const pause = !group.project.paused;
+                        try {
+                          await send("PUT", `/project/${group.project.id}/paused`, { paused: pause });
+                          toast.success(pause ? `${group.project.name} is paused` : `${group.project.name} is monitored again`);
+                          await mutate();
+                        } catch (error) {
+                          toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
+                        }
+                      }}
                       onAlerts={() => setAlerts(group.project.id)}
                       onRename={() => setRenaming(group)}
                       onRemove={() => setRemoving(group)}
@@ -109,13 +120,13 @@ export default function ServiceList() {
               <div className="px-5 py-16 text-center">
                 <p className="text-base font-medium text-foreground">{mayAdd ? "Add your first monitor" : "No monitors yet"}</p>
                 <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
-                  {mayAdd ? "Give Avadhi an address. It is checked every five minutes, and its history builds up here." : "Your teams have none yet, or you are not in a team. An admin can add you to one."}
+                  {mayAdd ? "Give Avadhi an address. It is checked around the clock, and its history builds up here." : "Your teams have none yet, or you are not in a team. An admin can add you to one."}
                 </p>
                 {mayAdd && (
-                  <button type="button" className={`${button.primary} mt-5`} onClick={() => setAdding(true)}>
+                  <Link href={path("/new")} className={`${button.primary} mt-5`}>
                     <Plus />
                     Add monitor
-                  </button>
+                  </Link>
                 )}
               </div>
             ) : error ? (
@@ -139,12 +150,6 @@ export default function ServiceList() {
       )}
 
       <ServiceIndex />
-      <ServiceDialog
-        open={adding !== false}
-        onClose={() => setAdding(false)}
-        onSaved={() => mutate()}
-        projectId={typeof adding === "string" ? adding : undefined}
-      />
       <EscalationDialog projectId={alerts} onClose={() => setAlerts(null)} />
       <RenameProject group={renaming} onClose={() => setRenaming(null)} onSaved={() => mutate()} />
       <ConfirmDialog
@@ -184,10 +189,11 @@ const ICON_BUTTON =
   "grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 [&_svg]:size-4";
 
 /** A project and its services: one heading with the worst state, then a row each. */
-function ProjectRows({ group, canOperate, onAdd, onAlerts, onRename, onRemove }: { group: ProjectGroup; canOperate: boolean; onAdd: () => void; onAlerts: () => void; onRename: () => void; onRemove: () => void }) {
+function ProjectRows({ group, canOperate, onPause, onAlerts, onRename, onRemove }: { group: ProjectGroup; canOperate: boolean; onPause: () => void; onAlerts: () => void; onRename: () => void; onRemove: () => void }) {
   const { project, services } = group;
   const down = services.filter((service) => service.status === "down").length;
-  const state = down ? "down" : services.every((service) => service.status === "pending") ? "pending" : "up";
+  const state = down ? "down" : services.some((service) => service.status === "up") ? "up" : "pending";
+  const path = useOrgPath();
   return (
     <li>
       <div className="flex h-12 items-center gap-2.5 bg-foreground/[0.025] pl-4 pr-2 sm:pl-5 sm:pr-3">
@@ -198,21 +204,26 @@ function ProjectRows({ group, canOperate, onAdd, onAlerts, onRename, onRemove }:
         <p className="shrink-0 text-xs text-muted-foreground">
           {services.length} {services.length === 1 ? "monitor" : "monitors"}
           {down > 0 && <span className="text-red-600 dark:text-red-400"> · {down} down</span>}
+          {project.paused && " · paused"}
         </p>
         {canOperate && (
           <div className="ml-auto flex shrink-0 items-center">
-            <button type="button" className={ICON_BUTTON} onClick={onAdd} aria-label={`Add a monitor to ${project.name}`} title="Add a monitor">
+            <Link href={path(`/new?project=${project.id}`)} className={ICON_BUTTON} aria-label={`Add a monitor to ${project.name}`} title="Add a monitor">
               <Plus />
-            </button>
-            <button type="button" className={ICON_BUTTON} onClick={onAlerts} aria-label={`Alerts for ${project.name}`} title="Alerts and escalation">
-              <Bell />
-            </button>
-            <button type="button" className={ICON_BUTTON} onClick={onRename} aria-label={`Rename ${project.name}`} title="Rename">
-              <Pencil />
-            </button>
-            <button type="button" className={ICON_BUTTON} onClick={onRemove} aria-label={`Delete ${project.name}`} title="Delete project">
-              <Trash2 />
-            </button>
+            </Link>
+            <Menu
+              label={`More for ${project.name}`}
+              align="end"
+              className={ICON_BUTTON}
+              items={[
+                { label: "Alerts and escalation", icon: <Bell />, onSelect: onAlerts },
+                { label: project.paused ? "Resume all monitors" : "Pause all monitors", icon: project.paused ? <Play /> : <Pause />, onSelect: onPause },
+                { label: "Rename", icon: <Pencil />, onSelect: onRename },
+                { label: "Delete project", icon: <Trash2 />, onSelect: onRemove, danger: true, separated: true },
+              ]}
+            >
+              <MoreHorizontal />
+            </Menu>
           </div>
         )}
       </div>
@@ -287,9 +298,12 @@ function Row({ service, nested = false }: { service: ServiceSummary; nested?: bo
             </p>
             <p className="truncate text-xs text-muted-foreground" title={service.url}>
               {service.status === "down" ? (
-                <span className="text-red-600 dark:text-red-400">Down · {service.lastError || `HTTP ${service.lastStatusCode}`}</span>
+                <span className="text-red-600 dark:text-red-400">Down · {service.lastError || "It does not answer"}</span>
               ) : (
-                hostOf(service.url)
+                <>
+                  {service.status === "paused" ? "Paused · " : service.confirming ? <span className="text-amber-700 dark:text-amber-400">Checking again · </span> : isHttp(service.type) ? "" : `${kindOf(service.type)} · `}
+                  {hostOf(service.url)}
+                </>
               )}
             </p>
           </div>
@@ -297,10 +311,10 @@ function Row({ service, nested = false }: { service: ServiceSummary; nested?: bo
 
         {/* On phones the figures sit beside the name and the bars take a row. */}
         <p className="text-right font-mono text-sm text-foreground md:hidden">
-          {service.status === "pending" ? <span className="font-sans text-xs text-muted-foreground">Pending</span> : formatPercent(service.uptime.d30)}
+          {service.status === "pending" || service.status === "paused" ? <span className="font-sans text-xs text-muted-foreground">{service.status === "paused" ? "Paused" : "Pending"}</span> : formatPercent(service.uptime.d30)}
         </p>
 
-        <UptimeBars days={service.days} size="sm" className="col-span-2 md:col-span-1" />
+        <UptimeBars days={service.days} size="sm" className={`col-span-2 md:col-span-1 ${service.status === "paused" ? "opacity-50" : ""}`} />
 
         <p className="hidden text-right font-mono text-sm text-foreground md:block">{formatPercent(service.uptime.d30)}</p>
         <p className="hidden text-right font-mono text-sm text-muted-foreground md:block">{formatMs(service.avgResponseMs)}</p>

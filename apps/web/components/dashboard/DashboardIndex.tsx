@@ -7,7 +7,7 @@ import { useOrgPath } from "../../lib/org";
 import { groupByProject } from "../../lib/types";
 import RulerNav from "./RulerNav";
 
-const DOT = { up: "bg-up", down: "bg-down", pending: "bg-muted-foreground/50" } as const;
+const DOT = { up: "bg-up", down: "bg-down", pending: "bg-muted-foreground/50", paused: "bg-muted-foreground/50" } as const;
 
 /** Every monitor, on the left edge: the open one is the long tick. */
 export function ServiceIndex({ currentId }: { currentId?: string }) {

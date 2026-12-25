@@ -5,19 +5,19 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { toast } from "sonner";
-import { ArrowLeft, Bell, Download, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Bell, Download, ExternalLink, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useApi, useNow, useOverview, useServiceDetail } from "../../lib/use-data";
 import { useOrgPath } from "../../lib/org";
 import EscalationDialog from "./EscalationDialog";
 import { send } from "../../lib/api";
 import { formatDateTime, formatDuration, formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { RANGE_KEYS, type CheckRow, type Incident, type RangeKey } from "../../lib/types";
+import { everyText, isHttp, kindOf } from "../../lib/monitor";
 import { StatusDot, STATE_LABEL } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import ResponseChart from "../uptime/ResponseChart";
 import { Segmented } from "../ui/controls";
 import { button } from "../ui/styles";
-import ServiceDialog from "./ServiceDialog";
 import ConfirmDialog from "./ConfirmDialog";
 import SitePreview from "./SitePreview";
 import { PageOutline, ServiceIndex } from "./DashboardIndex";
@@ -38,7 +38,6 @@ export default function ServiceView({ id }: { id: string }) {
   const router = useRouter();
   const now = useNow();
   const path = useOrgPath();
-  const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [alerts, setAlerts] = useState(false);
   // The stored incident: who has been told so far, and whether someone is on it.
@@ -99,16 +98,19 @@ export default function ServiceView({ id }: { id: string }) {
               {service.name}
             </span>
           </h1>
-          <a
-            href={service.url}
-            target="_blank"
-            rel="noreferrer"
-            title={service.url}
-            className="mt-1 inline-flex max-w-full items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <span className="truncate">{hostOf(service.url)}</span>
-            <ExternalLink className="size-3.5 shrink-0" />
-          </a>
+          <p className="mt-1 flex max-w-full flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+            {isHttp(service.type) ? (
+              <a href={service.url} target="_blank" rel="noreferrer" title={service.url} className="inline-flex min-w-0 max-w-full items-center gap-1 transition-colors hover:text-foreground">
+                <span className="truncate">{hostOf(service.url)}</span>
+                <ExternalLink className="size-3.5 shrink-0" />
+              </a>
+            ) : (
+              <span className="truncate">{hostOf(service.url)}</span>
+            )}
+            <span>
+              · {kindOf(service.type)}, {everyText(service.intervalSeconds)}
+            </span>
+          </p>
         </div>
 
         <div className="flex items-center gap-1">
@@ -131,7 +133,23 @@ export default function ServiceView({ id }: { id: string }) {
           )}
           {canOperate && (
             <>
-              <IconButton label="Edit" onClick={() => setEditing(true)}>
+              {service.paused?.by !== "project" && (
+                <IconButton
+                  label={service.paused ? "Resume" : "Pause"}
+                  onClick={async () => {
+                    try {
+                      await send("PUT", `/website/${service.id}/paused`, { paused: !service.paused });
+                      toast.success(service.paused ? "Monitored again" : "Paused. It is not checked and alerts nobody.");
+                      await Promise.all([mutate(), refreshLists()]);
+                    } catch (error) {
+                      toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
+                    }
+                  }}
+                >
+                  {service.paused ? <Play /> : <Pause />}
+                </IconButton>
+              )}
+              <IconButton label="Edit" onClick={() => router.push(path(`/m/${service.id}/edit`))}>
                 <Pencil />
               </IconButton>
               <IconButton label="Delete" onClick={() => setDeleting(true)}>
@@ -149,16 +167,19 @@ export default function ServiceView({ id }: { id: string }) {
             : "border-border bg-surface text-muted-foreground"
         }`}
       >
-        <span className="font-medium text-foreground">{STATE_LABEL[service.status]}</span>
+        <span className="font-medium text-foreground">{service.confirming ? "Checking again" : STATE_LABEL[service.status]}</span>
         {service.status === "down" && (
           <>
             {ongoing && now ? ` for ${formatDuration(now - new Date(ongoing.startedAt).getTime())}` : ""}
-            {` · ${service.lastError || `HTTP ${service.lastStatusCode}`}`}
+            {` · ${service.lastError || "It does not answer"}`}
           </>
         )}
-        {service.status === "up" && ` · answered ${service.lastStatusCode} in ${formatMs(service.lastResponseMs)}`}
+        {service.confirming
+          ? ` · the last check failed: ${service.lastError || "it did not answer"}`
+          : service.status === "up" && ` · answered ${service.lastStatusCode ? `${service.lastStatusCode} ` : ""}in ${formatMs(service.lastResponseMs)}`}
+        {service.paused && now ? ` ${service.paused.by === "project" ? "with its project " : ""}${timeAgo(service.paused.since, now)}. It is not checked and alerts nobody` : ""}
         {service.status === "pending"
-          ? ". The first check runs within five minutes of adding a monitor."
+          ? ". The first check runs in a few seconds."
           : now
             ? ` · checked ${timeAgo(service.lastCheckedAt, now)}`
             : ""}
@@ -193,7 +214,7 @@ export default function ServiceView({ id }: { id: string }) {
         </div>
       )}
 
-      <SitePreview id={service.id} url={service.url} />
+      {isHttp(service.type) && <SitePreview id={service.id} url={service.url} />}
 
       <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
         <Figure label="Uptime, 24 hours" value={formatPercent(service.uptime.d1)} />
@@ -218,7 +239,7 @@ export default function ServiceView({ id }: { id: string }) {
           className={`mt-4 flex flex-wrap gap-x-8 gap-y-3 border-t border-border pt-4 transition-opacity duration-200 ${stale ? "opacity-50" : ""}`}
         >
           <Figure small label="Average" value={formatMs(stats.avgMs)} />
-          <Figure small label="95th percentile" value={formatMs(stats.p95Ms)} />
+          <Figure small label={stats.approximate ? "95th percentile, about" : "95th percentile"} value={formatMs(stats.p95Ms)} />
           <Figure small label="Fastest" value={formatMs(stats.minMs)} />
           <Figure small label="Slowest" value={formatMs(stats.maxMs)} />
           <Figure small label="Checks" value={stats.checks.toLocaleString("en")} />
@@ -283,12 +304,6 @@ export default function ServiceView({ id }: { id: string }) {
         )}
       </Section>
 
-      <ServiceDialog
-        open={editing}
-        onClose={() => setEditing(false)}
-        onSaved={refreshLists}
-        service={{ id: service.id, name: service.name, url: service.url, projectId: service.projectId }}
-      />
       <EscalationDialog projectId={alerts ? service.projectId : null} onClose={() => setAlerts(false)} />
       <ConfirmDialog
         open={deleting}
@@ -426,7 +441,7 @@ const csvCell = (value: string | number) => {
 function downloadCsv(name: string, checks: CheckRow[]) {
   const rows = [
     ["time_utc", "result", "status_code", "response_ms", "region", "detail"],
-    ...checks.map((check) => [check.at, check.status, check.statusCode, check.ms, check.region, check.error ?? check.statusText]),
+    ...checks.map((check) => [check.at, check.status, check.statusCode ?? "", check.ms, check.region, check.error ?? check.statusText]),
   ];
   const blob = new Blob([rows.map((row) => row.map(csvCell).join(",")).join("\n")], { type: "text/csv" });
   const link = document.createElement("a");

@@ -56,7 +56,7 @@ export default async function StatusPage({ params }: Props) {
       </main>
 
       <footer className="mt-12 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border py-6 text-xs text-muted-foreground">
-        <p>Updated {updatedAt(page)}. Checked every five minutes.</p>
+        <p>Updated {updatedAt(page)}. Checked around the clock.</p>
         <a
           href="https://avadhi.bearerop.in/?utm_source=status-page"
           className="inline-flex items-center gap-1.5 transition-colors hover:text-foreground"

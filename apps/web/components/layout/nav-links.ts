@@ -10,7 +10,7 @@ export interface NavLink {
 }
 
 export const NAV: NavLink[] = [
-  { path: "", label: "Monitors", icon: Activity, owns: (rest) => rest === "" || rest.startsWith("/m/") },
+  { path: "", label: "Monitors", icon: Activity, owns: (rest) => rest === "" || rest === "/new" || rest.startsWith("/m/") },
   { path: "/status", label: "Status pages", icon: Radio, owns: (rest) => rest.startsWith("/status") },
   { path: "/settings/members", label: "Settings", icon: Settings, owns: (rest) => rest.startsWith("/settings") },
 ];
