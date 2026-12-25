@@ -9,6 +9,7 @@ const STATE: Record<OverallState | "unknown", { text: string; color: string }> =
   partial: { text: "partial outage", color: "#ea580c" },
   major: { text: "major outage", color: "#dc2626" },
   pending: { text: "pending", color: "#737373" },
+  paused: { text: "paused", color: "#737373" },
   unknown: { text: "not found", color: "#737373" },
 };
 

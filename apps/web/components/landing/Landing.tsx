@@ -90,7 +90,7 @@ export default function Landing() {
             className="av-enter mt-5 max-w-xl text-pretty text-base text-foreground/75 sm:text-lg"
             style={{ animationDelay: `${AFTER_HEADLINE}ms` }}
           >
-            Uptime checks every five minutes, with a status page to share.
+            Uptime checks as often as every minute, alerts for your team, and a status page to share.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-3">
             {/* One slot for both buttons, so nothing moves when the session resolves. */}

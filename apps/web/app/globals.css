@@ -16,6 +16,14 @@
   --color-brand: var(--brand);
   --color-brand-strong: var(--brand-strong);
   --color-surface: var(--surface);
+
+  /* The phases of a request. The order is part of the design: neighbours were
+     checked to stay apart for colour-blind readers, in both themes. */
+  --color-phase-dns: var(--phase-dns);
+  --color-phase-connect: var(--phase-connect);
+  --color-phase-tls: var(--phase-tls);
+  --color-phase-wait: var(--phase-wait);
+  --color-phase-transfer: var(--phase-transfer);
 }
 
 :root {
@@ -29,6 +37,12 @@
   --state-partial: #f97316;
   --state-down: #ef4444;
   --state-nodata: #e5e5e5;
+
+  --phase-dns: #f2a600;
+  --phase-connect: #ee7fac;
+  --phase-tls: #6a4ce2;
+  --phase-wait: #0d9488;
+  --phase-transfer: #257de0;
 }
 
 .dark {
@@ -42,6 +56,12 @@
   --state-partial: #fb923c;
   --state-down: #f87171;
   --state-nodata: #2a2a2a;
+
+  --phase-dns: #d28e05;
+  --phase-connect: #e24d8b;
+  --phase-tls: #9887ef;
+  --phase-wait: #00a888;
+  --phase-transfer: #338ced;
 }
 
 @layer base {
@@ -157,6 +177,24 @@ dialog.av-dialog[open]::backdrop {
 }
 
 /* Hero entrance: each piece rises out of a blur; the delay is set per element. */
+/* A bar that comes up from the foot of the screen. */
+.av-rise {
+  animation: av-rise 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes av-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-rise {
+    animation: none;
+  }
+}
+
 @keyframes av-enter {
   from {
     opacity: 0;

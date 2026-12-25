@@ -269,7 +269,7 @@ function Dashboard() {
 
 const ALERTS = [
   { name: "Checkout", cause: "HTTP 503" },
-  { name: "API", cause: "connection timed out" },
+  { name: "API", cause: "Connection timed out" },
   { name: "Docs", cause: "HTTP 500" },
 ];
 
@@ -292,7 +292,7 @@ function Alerts() {
   };
   const alert = ALERTS[sent % ALERTS.length]!;
   return (
-    <Tile area="alert" title="Alerts by email." line="Sent the moment a check fails." action={<Action onClick={send}>Send a test alert</Action>}>
+    <Tile area="alert" title="Alerts that find someone." line="By email, Slack, Discord or webhook, one level after another." action={<Action onClick={send}>Send a test alert</Action>}>
       <div ref={picture} className="ab-picture" data-ready={size.ready || undefined}>
         <Stage<Beat> width={size.width} height={size.height} initial={before} poster={after} script={alertBeat} play="once" theme={theme} className="av-look ab-stage">
           {(s) => (
@@ -301,8 +301,8 @@ function Alerts() {
                 <Collapse open={s.on && shown} reveal="drop">
                   <Notification
                     icon={<Logo className="ab-mark" />}
-                    title={`${alert.name} - Downtime Alert`}
-                    body={`${alert.name} is down: ${alert.cause}.`}
+                    title={`${alert.name} is down`}
+                    body={`${alert.cause}. Acknowledge, or pass it on.`}
                     time=""
                   />
                 </Collapse>
@@ -378,7 +378,7 @@ function Checks() {
     <Tile
       area="checks"
       title="Checked every five minutes."
-      line="Status code and response time, every time."
+      line="Or every minute. Pages, ports and DNS records."
       action={
         <Action onClick={run} disabled={checking}>
           Run a check now
@@ -445,7 +445,7 @@ function Incidents() {
     <Tile
       area="incident"
       title="Incidents, timed."
-      line="Opened by the first failed check, closed by the next good one."
+      line="Opened when a check fails twice, closed by the next good one."
       action={<Action onClick={act}>{open ? "Resolve it" : "Open another"}</Action>}
     >
       <div ref={picture} className="ab-picture" data-ready={size.ready || undefined}>

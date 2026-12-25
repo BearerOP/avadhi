@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
-import { Bell, ChevronRight, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Bell, Check, ChevronRight, Minus, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useNow, useOverview } from "../../lib/use-data";
-import { useOrgPath } from "../../lib/org";
+import { useApi, useNow, useOverview } from "../../lib/use-data";
+import { useOrgPath, useOrgSlug } from "../../lib/org";
+import { matches, useMonitorFilter } from "../../lib/monitor-filter";
 import { formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { groupByProject, type ProjectGroup, type ServiceSummary } from "../../lib/types";
 import { ApiError, send } from "../../lib/api";
@@ -15,6 +16,8 @@ import Menu from "../ui/Menu";
 import { Field } from "../ui/controls";
 import ConfirmDialog from "./ConfirmDialog";
 import EscalationDialog from "./EscalationDialog";
+import { IncidentRows, type IncidentPage } from "../incident/IncidentList";
+import { BulkBar, FilterBar } from "./MonitorTools";
 import { StatusDot } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import { button } from "../ui/styles";
@@ -32,15 +35,48 @@ export default function ServiceList() {
   const [renaming, setRenaming] = useState<ProjectGroup | null>(null);
   const [removing, setRemoving] = useState<ProjectGroup | null>(null);
   const [alerts, setAlerts] = useState<string | null>(null);
+  const slug = useOrgSlug();
+  const incidents = useApi<IncidentPage>(slug ? `/incident?org=${encodeURIComponent(slug)}` : null, { refreshInterval: 30_000 });
+  const open = incidents.data?.open.filter((incident) => !incident.test) ?? [];
+  // Pausing closes incidents, so both lists are read again.
+  const reload = () => Promise.all([mutate(), incidents.mutate()]);
+  const { filter, change, clear, active } = useMonitorFilter();
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const stopSelecting = useCallback(() => {
+    setSelecting(false);
+    setPicked(new Set());
+  }, []);
 
   const services = data?.services;
   const operable = new Set(data?.teams.filter((team) => team.canOperate).map((team) => team.id));
   const mayAdd = operable.size > 0;
   // With several teams, each has its own list under its name.
   const groups = data ? groupByProject(data) : [];
+  // A group keeps all its services, which is what its menu acts on; `shown`
+  // are those the filters leave.
   const lists = data
-    ? data.teams.map((team) => ({ team, groups: groups.filter((group) => group.project.teamId === team.id) })).filter((entry) => entry.groups.length > 0)
+    ? data.teams
+        .map((team) => ({
+          team,
+          groups: groups
+            .filter((group) => group.project.teamId === team.id)
+            .map((group) => ({ group, shown: active ? group.services.filter((service) => matches(service, group, filter)) : group.services }))
+            .filter(({ shown }) => shown.length > 0),
+        }))
+        .filter((entry) => entry.groups.length > 0)
     : [];
+  const changeable = lists.filter(({ team }) => operable.has(team.id)).flatMap(({ groups: owned }) => owned.flatMap(({ shown }) => shown.map((service) => service.id)));
+  // Only what is on screen can be changed, whatever was picked before a filter.
+  const chosen = changeable.filter((id) => picked.has(id));
+  const pick = (ids: string[]) =>
+    setPicked((current) => {
+      const next = new Set(current);
+      const all = ids.every((id) => next.has(id));
+      for (const id of ids) if (all) next.delete(id); else next.add(id);
+      return next;
+    });
+  const pickerFor = (teamId: string): Picker | null => (selecting ? { picked, onPick: pick, allowed: operable.has(teamId) } : null);
   const down = services?.filter((service) => service.status === "down") ?? [];
   const reporting = services?.filter((service) => service.status === "up" || service.status === "down") ?? [];
   const paused = services?.filter((service) => service.status === "paused").length ?? 0;
@@ -79,26 +115,47 @@ export default function ServiceList() {
         )}
       </div>
 
-      {services && services.length > 0 ? (
-        lists.map(({ team, groups: owned }) => (
-          <div key={team.id} className="mt-6">
+      {open.length > 0 && <IncidentRows title={open.length === 1 ? "Open incident" : "Open incidents"} rows={open} now={now} />}
+
+      {services && services.length > 1 && (
+        <FilterBar
+          groups={groups}
+          filter={filter}
+          onChange={change}
+          selecting={selecting}
+          onSelecting={mayAdd ? (on) => (on ? setSelecting(true) : stopSelecting()) : undefined}
+        />
+      )}
+
+      {services && services.length > 0 && lists.length === 0 ? (
+        <div className="mt-4 rounded-2xl border border-dashed border-border px-5 py-14 text-center">
+          <p className="text-sm text-muted-foreground">{filter.show === "down" && !filter.q && !filter.kind && !filter.project ? "Nothing is down." : "No monitor matches."}</p>
+          <button type="button" className={`${button.secondary} mt-4`} onClick={clear}>
+            Show all
+          </button>
+        </div>
+      ) : services && services.length > 0 ? (
+        lists.map(({ team, groups: owned }, index) => (
+          <div key={team.id} className={index === 0 && services.length > 1 ? "mt-4" : "mt-6"}>
             {data!.teams.length > 1 && <h2 className="mb-2.5 truncate text-sm font-medium text-muted-foreground">{team.name}</h2>}
             <Panel label={data!.teams.length > 1 ? `Monitors of ${team.name}` : "Monitors"}>
               <ul className="divide-y divide-border">
-                {owned.map((group) =>
+                {owned.map(({ group, shown }) =>
                   group.single ? (
-                    <Row key={group.project.id} service={group.services[0]!} />
+                    <Row key={group.project.id} service={group.services[0]!} picker={pickerFor(team.id)} />
                   ) : (
                     <ProjectRows
                       key={group.project.id}
                       group={group}
+                      shown={shown}
+                      picker={pickerFor(team.id)}
                       canOperate={operable.has(team.id)}
                       onPause={async () => {
                         const pause = !group.project.paused;
                         try {
                           await send("PUT", `/project/${group.project.id}/paused`, { paused: pause });
                           toast.success(pause ? `${group.project.name} is paused` : `${group.project.name} is monitored again`);
-                          await mutate();
+                          await reload();
                         } catch (error) {
                           toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
                         }
@@ -149,6 +206,8 @@ export default function ServiceList() {
         </p>
       )}
 
+      {selecting && data && <BulkBar overview={data} ids={chosen} onDone={stopSelecting} onChanged={reload} />}
+
       <ServiceIndex />
       <EscalationDialog projectId={alerts} onClose={() => setAlerts(null)} />
       <RenameProject group={renaming} onClose={() => setRenaming(null)} onSaved={() => mutate()} />
@@ -162,7 +221,7 @@ export default function ServiceList() {
           if (!removing) return;
           await send("DELETE", `/project/${removing.project.id}`);
           toast.success("Project deleted");
-          await mutate();
+          await reload();
         }}
       />
     </main>
@@ -188,15 +247,51 @@ function Panel({ label, children }: { label: string; children: React.ReactNode }
 const ICON_BUTTON =
   "grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 [&_svg]:size-4";
 
+interface Picker {
+  picked: ReadonlySet<string>;
+  /** Picks them all, or drops them all when they already are. */
+  onPick: (ids: string[]) => void;
+  /** False in a team where this person may only look. */
+  allowed: boolean;
+}
+
+/** The box of a row being selected. The row itself is the button. */
+function Box({ state }: { state: "on" | "some" | "off" }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`grid size-4 shrink-0 place-items-center rounded-[5px] border transition-colors duration-100 [&_svg]:size-3 [&_svg]:stroke-[3] ${
+        state === "off" ? "border-foreground/25" : "border-transparent bg-brand text-white dark:text-teal-950"
+      }`}
+    >
+      {state === "on" ? <Check /> : state === "some" ? <Minus /> : null}
+    </span>
+  );
+}
+
 /** A project and its services: one heading with the worst state, then a row each. */
-function ProjectRows({ group, canOperate, onPause, onAlerts, onRename, onRemove }: { group: ProjectGroup; canOperate: boolean; onPause: () => void; onAlerts: () => void; onRename: () => void; onRemove: () => void }) {
+function ProjectRows({ group, shown, picker, canOperate, onPause, onAlerts, onRename, onRemove }: { group: ProjectGroup; shown: ServiceSummary[]; picker: Picker | null; canOperate: boolean; onPause: () => void; onAlerts: () => void; onRename: () => void; onRemove: () => void }) {
   const { project, services } = group;
   const down = services.filter((service) => service.status === "down").length;
   const state = down ? "down" : services.some((service) => service.status === "up") ? "up" : "pending";
   const path = useOrgPath();
+  const ids = shown.map((service) => service.id);
+  const chosen = picker ? ids.filter((id) => picker.picked.has(id)).length : 0;
   return (
     <li>
-      <div className="flex h-12 items-center gap-2.5 bg-foreground/[0.025] pl-4 pr-2 sm:pl-5 sm:pr-3">
+      <div className="relative flex h-12 items-center gap-2.5 bg-foreground/[0.025] pl-4 pr-2 sm:pl-5 sm:pr-3">
+        {picker?.allowed && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={chosen === 0 ? false : chosen === ids.length ? true : "mixed"}
+            aria-label={`All monitors in ${project.name}`}
+            onClick={() => picker.onPick(ids)}
+            className="grid shrink-0 place-items-center rounded-md outline-none after:absolute after:inset-0 focus-visible:ring-2 focus-visible:ring-brand/50"
+          >
+            <Box state={chosen === 0 ? "off" : chosen === ids.length ? "on" : "some"} />
+          </button>
+        )}
         <StatusDot state={state} />
         <h3 className="min-w-0 truncate text-sm font-semibold text-foreground" title={project.name}>
           {project.name}
@@ -206,7 +301,7 @@ function ProjectRows({ group, canOperate, onPause, onAlerts, onRename, onRemove 
           {down > 0 && <span className="text-red-600 dark:text-red-400"> · {down} down</span>}
           {project.paused && " · paused"}
         </p>
-        {canOperate && (
+        {canOperate && !picker && (
           <div className="ml-auto flex shrink-0 items-center">
             <Link href={path(`/new?project=${project.id}`)} className={ICON_BUTTON} aria-label={`Add a monitor to ${project.name}`} title="Add a monitor">
               <Plus />
@@ -228,8 +323,8 @@ function ProjectRows({ group, canOperate, onPause, onAlerts, onRename, onRemove 
         )}
       </div>
       <ul className="divide-y divide-border border-t border-border">
-        {services.map((service) => (
-          <Row key={service.id} service={service} nested />
+        {shown.map((service) => (
+          <Row key={service.id} service={service} picker={picker} nested />
         ))}
       </ul>
     </li>
@@ -281,16 +376,21 @@ function RenameForm({ group, onClose, onSaved }: { group: ProjectGroup; onClose:
   );
 }
 
-function Row({ service, nested = false }: { service: ServiceSummary; nested?: boolean }) {
+const ROW = `${GRID} group w-full py-3.5 text-left outline-none transition-colors duration-150 hover:bg-foreground/[0.025] focus-visible:bg-foreground/[0.04]`;
+
+/** A monitor: a link to its page, or while selecting, a box to tick. */
+function Row({ service, picker, nested = false }: { service: ServiceSummary; picker: Picker | null; nested?: boolean }) {
   const path = useOrgPath();
-  return (
-    <li>
-      <Link
-        href={path(`/m/${service.id}`)}
-        className={`${GRID} group py-3.5 outline-none transition-colors duration-150 hover:bg-foreground/[0.025] focus-visible:bg-foreground/[0.04]`}
-      >
+  const on = picker?.picked.has(service.id) ?? false;
+  const inside = (
+      <>
         {/* Indented inside the name's own column, so the other columns stay in line. */}
-        <div className={`flex min-w-0 items-start gap-2.5 ${nested ? "pl-[18px]" : ""}`}>
+        <div className={`flex min-w-0 items-start gap-2.5 ${nested && !picker ? "pl-[18px]" : ""}`}>
+          {picker && (
+            <span className={`mt-[3px] ${picker.allowed ? "" : "opacity-30"}`}>
+              <Box state={on ? "on" : "off"} />
+            </span>
+          )}
           <StatusDot state={service.status} className="mt-[7px]" />
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-foreground" title={service.name}>
@@ -319,7 +419,26 @@ function Row({ service, nested = false }: { service: ServiceSummary; nested?: bo
         <p className="hidden text-right font-mono text-sm text-foreground md:block">{formatPercent(service.uptime.d30)}</p>
         <p className="hidden text-right font-mono text-sm text-muted-foreground md:block">{formatMs(service.avgResponseMs)}</p>
         <ChevronRight className="hidden size-4 text-muted-foreground/60 transition-transform duration-150 group-hover:translate-x-0.5 md:block" />
-      </Link>
+      </>
+  );
+  return (
+    <li>
+      {picker ? (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={on}
+          disabled={!picker.allowed}
+          onClick={() => picker.onPick([service.id])}
+          className={`${ROW} disabled:cursor-default ${on ? "bg-brand/[0.06] hover:bg-brand/[0.09]" : ""}`}
+        >
+          {inside}
+        </button>
+      ) : (
+        <Link href={path(`/m/${service.id}`)} className={ROW}>
+          {inside}
+        </Link>
+      )}
     </li>
   );
 }

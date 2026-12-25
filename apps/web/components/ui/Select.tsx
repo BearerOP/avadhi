@@ -18,12 +18,14 @@ interface Props<T extends string> {
   onChange: (value: T) => void;
   className?: string;
   disabled?: boolean;
+  /** For a small field in a toolbar: the list may be wider than the field. */
+  compact?: boolean;
   "aria-label"?: string;
 }
 
 /** A select whose list grows out of its own field. */
-export function Select<T extends string>({ id, value, options, onChange, className = "", disabled, "aria-label": label }: Props<T>) {
-  const { triggerProps, listProps, done } = usePopover<HTMLButtonElement>({ fit: !options.some((option) => option.hint) });
+export function Select<T extends string>({ id, value, options, onChange, className = "", disabled, compact = false, "aria-label": label }: Props<T>) {
+  const { triggerProps, listProps, done } = usePopover<HTMLButtonElement>({ fit: !compact && !options.some((option) => option.hint) });
   const current = options.find((option) => option.value === value);
 
   return (
@@ -55,7 +57,7 @@ export function Select<T extends string>({ id, value, options, onChange, classNa
             className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.08]"
           >
             <span className="min-w-0 flex-1">
-              <span className="block truncate">{option.label}</span>
+              <span className={`block truncate ${compact ? "min-w-28 max-w-64" : ""}`}>{option.label}</span>
               {option.hint && <span className="block max-w-64 text-xs text-muted-foreground">{option.hint}</span>}
             </span>
             <Check className={`size-4 shrink-0 text-brand ${option.value === value ? "" : "invisible"}`} aria-hidden="true" />

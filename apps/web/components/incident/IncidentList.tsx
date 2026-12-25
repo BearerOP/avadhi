@@ -12,7 +12,7 @@ import { useApi, useNow } from "../../lib/use-data";
 import { StatusDot } from "../uptime/Status";
 import { button } from "../ui/styles";
 
-interface Page {
+export interface IncidentPage {
   open: IncidentRow[];
   past: IncidentRow[];
   more: boolean;
@@ -22,7 +22,7 @@ export default function IncidentList() {
   const slug = useOrgSlug();
   const now = useNow();
   const base = `/incident?org=${encodeURIComponent(slug ?? "")}`;
-  const { data, error, mutate } = useApi<Page>(slug ? base : null, { refreshInterval: 15_000 });
+  const { data, error, mutate } = useApi<IncidentPage>(slug ? base : null, { refreshInterval: 15_000 });
   const [older, setOlder] = useState<{ rows: IncidentRow[]; more: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -56,9 +56,9 @@ export default function IncidentList() {
         )
       ) : (
         <>
-          {data.open.length > 0 && <Rows title="Open" rows={data.open} now={now} />}
+          {data.open.length > 0 && <IncidentRows title="Open" rows={data.open} now={now} />}
           {past.length > 0 ? (
-            <Rows title="Past" rows={past} now={now} />
+            <IncidentRows title="Past" rows={past} now={now} />
           ) : (
             data.open.length === 0 && <p className="mt-8 rounded-2xl border border-dashed border-border px-5 py-14 text-center text-sm text-muted-foreground">No incidents yet. When a monitor goes down it is listed here.</p>
           )}
@@ -70,7 +70,7 @@ export default function IncidentList() {
               onClick={async () => {
                 setBusy(true);
                 try {
-                  const next = await api<Page>(`${base}&before=${encodeURIComponent(past.at(-1)!.startedAt)}`);
+                  const next = await api<IncidentPage>(`${base}&before=${encodeURIComponent(past.at(-1)!.startedAt)}`);
                   setOlder((current) => ({ rows: [...(current?.rows ?? []), ...next.past], more: next.more }));
                 } catch {
                   toast.error("The older incidents could not be loaded.");
@@ -88,7 +88,7 @@ export default function IncidentList() {
   );
 }
 
-function Rows({ title, rows, now }: { title: string; rows: IncidentRow[]; now: number }) {
+export function IncidentRows({ title, rows, now }: { title: string; rows: IncidentRow[]; now: number }) {
   const path = useOrgPath();
   return (
     <section className="mt-8">

@@ -8,6 +8,7 @@ const BANNER: Record<PublicStatusPage["overall"], string> = {
   partial: "bg-orange-500 text-white dark:text-orange-950",
   major: "bg-red-600 text-white",
   pending: "bg-foreground/[0.06] text-foreground",
+  paused: "bg-foreground/[0.06] text-foreground",
 };
 
 export function OverallBanner({ page }: { page: PublicStatusPage }) {
@@ -39,6 +40,7 @@ export function ServiceRows({ page, compact = false }: { page: PublicStatusPage;
           <UptimeBars
             days={service.days}
             size={compact ? "sm" : "md"}
+            className={service.status === "paused" ? "opacity-50" : ""}
             caption={service.uptime90 === null ? "" : `${formatPercent(service.uptime90)} uptime`}
           />
         </li>

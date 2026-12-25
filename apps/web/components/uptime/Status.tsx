@@ -47,4 +47,5 @@ export const OVERALL: Record<OverallState, { title: string; tone: ServiceState }
   partial: { title: "Some systems are down", tone: "down" },
   major: { title: "Major outage", tone: "down" },
   pending: { title: "Waiting for the first checks", tone: "pending" },
+  paused: { title: "Monitoring is paused", tone: "paused" },
 };
