@@ -25,6 +25,14 @@ export const authOptions: NextAuthOptions = {
     GitHubProvider({
       clientId: process.env.GITHUB_CLIENT_ID!,
       clientSecret: process.env.GITHUB_CLIENT_SECRET!,
+      // GitHub now returns its issuer ("iss") with the sign-in response, and
+      // the OAuth library rejects a response that names an issuer when none is
+      // set here ("issuer must be configured on the issuer", shown to the
+      // visitor as error=OAuthCallback). next-auth sets this itself from
+      // 4.24.15; it is spelled out so the installed 4.24.11 works too. The
+      // value is the one GitHub publishes at
+      // https://github.com/login/oauth/.well-known/openid-configuration
+      issuer: "https://github.com/login/oauth",
       allowDangerousEmailAccountLinking: true,
     }),
   ],
