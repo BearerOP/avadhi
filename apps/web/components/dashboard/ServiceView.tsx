@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { ArrowLeft, Download, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import { useNow, useServiceDetail } from "../../lib/use-data";
+import { useNow, useOverview, useServiceDetail } from "../../lib/use-data";
 import { send } from "../../lib/api";
 import { formatDateTime, formatDuration, formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { RANGE_KEYS, type CheckRow, type Incident, type RangeKey } from "../../lib/types";
@@ -31,6 +31,7 @@ const RANGE_WORDS: Record<RangeKey, string> = {
 export default function ServiceView({ id }: { id: string }) {
   const [range, setRange] = useState<RangeKey>("24h");
   const { data, error, isValidating, mutate } = useServiceDetail(id, range);
+  const { data: overview } = useOverview();
   const { mutate: mutateAll } = useSWRConfig();
   const router = useRouter();
   const now = useNow();
@@ -74,11 +75,18 @@ export default function ServiceView({ id }: { id: string }) {
   const ongoing = incidents.find((incident) => incident.resolvedAt === null);
   const shownChecks = allChecks ? checks : checks.slice(0, 12);
 
+  const projectName = overview?.projects?.find((project) => project.id === service.projectId)?.name;
+
   return (
     <Shell id={id}>
       <section id="overview" data-outline="Overview">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
         <div className="min-w-0">
+          {projectName && projectName !== service.name && (
+            <p className="mb-1 truncate text-sm text-muted-foreground" title={projectName}>
+              {projectName}
+            </p>
+          )}
           <h1 className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
             <StatusDot state={service.status} pulse />
             <span className="truncate" title={service.name}>
@@ -235,7 +243,7 @@ export default function ServiceView({ id }: { id: string }) {
         open={editing}
         onClose={() => setEditing(false)}
         onSaved={refreshLists}
-        service={{ id: service.id, name: service.name, url: service.url }}
+        service={{ id: service.id, name: service.name, url: service.url, projectId: service.projectId }}
       />
       <ConfirmDialog
         open={deleting}

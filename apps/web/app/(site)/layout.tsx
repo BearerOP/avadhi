@@ -7,7 +7,6 @@ import { AuthProvider } from "../../contexts/AuthContext";
 import { ThemeProvider } from "../../providers/themeProvider";
 import { SignInProvider } from "../../providers/sign-in";
 import Navbar from "../../components/layout/Navbar";
-import StretchyFooter from "../../components/footer/StretchyFooter";
 import Footer from "../../components/layout/Footer";
 import { fontClasses } from "../../lib/fonts";
 
@@ -51,12 +50,11 @@ export default function SiteLayout({ children }: { children: React.ReactNode }):
             <SignInProvider>
               <NextTopLoader color="#14b8a6" height={2} showSpinner={false} />
               <Navbar />
-              {/* Everything under the navbar lifts together when the page is pulled past its end. */}
+              {/* On the landing page, everything under the navbar lifts together when it is pulled past its end. */}
               <div data-stretchy-page className="flex flex-1 flex-col">
                 <div className="flex flex-1 flex-col">{children}</div>
                 <Footer />
               </div>
-              <StretchyFooter />
               <Toaster position="bottom-center" />
             </SignInProvider>
           </ThemeProvider>

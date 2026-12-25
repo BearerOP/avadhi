@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useOverview } from "../../lib/use-data";
+import { groupByProject } from "../../lib/types";
 import RulerNav from "./RulerNav";
 
 const DOT = { up: "bg-up", down: "bg-down", pending: "bg-muted-foreground/50" } as const;
@@ -19,9 +20,11 @@ export function ServiceIndex({ currentId }: { currentId?: string }) {
       side="left"
       title="Services"
       pinKey="avadhi:index-pinned"
-      items={services.map((service) => ({
+      items={groupByProject(data!).flatMap((group) =>
+        group.services.map((service) => ({ service, name: group.single ? service.name : `${group.project.name} · ${service.name}` }))
+      ).map(({ service, name }) => ({
         key: service.id,
-        name: service.name,
+        name,
         current: service.id === currentId,
         dot: DOT[service.status],
         onSelect: () => router.push(`/dashboard/${service.id}`),

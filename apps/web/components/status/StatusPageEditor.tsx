@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { ArrowDown, ArrowUp, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { ApiError, api, send } from "../../lib/api";
 import { useOverview, useStatusPages } from "../../lib/use-data";
-import type { ServiceSummary, StatusPageDto } from "../../lib/types";
+import type { ServiceSummary, StatusPageDto, ProjectDto } from "../../lib/types";
 import { CopyButton, Field, Segmented } from "../ui/controls";
 import { button, inputClass } from "../ui/styles";
 import { StatusDot } from "../uptime/Status";
@@ -97,6 +97,7 @@ export default function StatusPageEditor() {
           key={creating ? "new" : current?.id}
           page={creating ? undefined : current}
           services={services}
+          projects={overview.data?.projects ?? []}
           canCancel={creating && list.length > 0}
           onCancel={() => setSelected(null)}
           onSaved={(page) => {
@@ -112,12 +113,13 @@ export default function StatusPageEditor() {
 interface EditorProps {
   page?: StatusPageDto;
   services: ServiceSummary[];
+  projects: ProjectDto[];
   canCancel: boolean;
   onCancel: () => void;
   onSaved: (page: StatusPageDto | null) => void;
 }
 
-function Editor({ page, services, canCancel, onCancel, onSaved }: EditorProps) {
+function Editor({ page, services, projects, canCancel, onCancel, onSaved }: EditorProps) {
   const [title, setTitle] = useState(page?.title ?? "");
   const [slug, setSlug] = useState(page?.slug ?? "");
   const [slugTouched, setSlugTouched] = useState(Boolean(page));
@@ -133,6 +135,11 @@ function Editor({ page, services, canCancel, onCancel, onSaved }: EditorProps) {
 
   const availability = useSlugCheck(slug, page);
   const byId = useMemo(() => new Map(services.map((service) => [service.id, service])), [services]);
+  // A project's name, for services that share their project with others.
+  const projectOf = (service: ServiceSummary) => {
+    const shared = services.filter((other) => other.projectId && other.projectId === service.projectId).length > 1;
+    return shared ? (projects.find((project) => project.id === service.projectId)?.name ?? null) : null;
+  };
   const picked = chosen.filter((entry) => byId.has(entry.websiteId));
   const others = services.filter((service) => !picked.some((entry) => entry.websiteId === service.id));
 
@@ -312,8 +319,27 @@ function Editor({ page, services, canCancel, onCancel, onSaved }: EditorProps) {
                   />
                   <StatusDot state={service.status} />
                   <span className="min-w-0 flex-1 truncate px-1.5 text-sm text-muted-foreground" title={service.name}>
+                    {projectOf(service) && <span className="text-muted-foreground/70">{projectOf(service)} · </span>}
                     {service.name}
                   </span>
+                  {/* The first unlisted service of a project offers the rest of it too. */}
+                  {projectOf(service) && others.find((other) => other.projectId === service.projectId) === service &&
+                    others.filter((other) => other.projectId === service.projectId).length > 1 && (
+                      <button
+                        type="button"
+                        className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-brand outline-none hover:bg-brand/10 focus-visible:ring-2 focus-visible:ring-brand/50"
+                        onClick={() =>
+                          setChosen((list) => [
+                            ...list.filter((item) => byId.has(item.websiteId)),
+                            ...others
+                              .filter((other) => other.projectId === service.projectId)
+                              .map((other) => ({ websiteId: other.id, label: "" })),
+                          ])
+                        }
+                      >
+                        Add all of {projectOf(service)}
+                      </button>
+                    )}
                 </li>
               ))}
             </ul>

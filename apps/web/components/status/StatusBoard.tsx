@@ -26,6 +26,10 @@ export function ServiceRows({ page, compact = false }: { page: PublicStatusPage;
     <ul className="divide-y divide-border">
       {page.services.map((service, index) => (
         <li key={`${service.name}-${index}`} className={compact ? "px-4 py-3.5" : "px-5 py-5"}>
+          {/* Services of one project sit together under its name, said once. */}
+          {service.group && service.group !== page.services[index - 1]?.group && (
+            <p className={`font-semibold text-foreground ${compact ? "mb-3 text-xs" : "mb-4 text-sm"}`}>{service.group}</p>
+          )}
           <div className="mb-2.5 flex items-center justify-between gap-4">
             <p className="min-w-0 truncate text-sm font-medium text-foreground" title={service.name}>
               {service.name}

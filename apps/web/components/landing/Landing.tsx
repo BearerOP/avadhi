@@ -10,6 +10,7 @@ import type { DayBucket, PublicStatusPage } from "../../lib/types";
 import { OverallBanner, ServiceRows } from "../status/StatusBoard";
 import HeroBackground from "./HeroBackground";
 import Bento from "./bento/Bento";
+import StretchyFooter from "../footer/StretchyFooter";
 import "./perspective.css";
 
 // The headline enters word by word; the line under it and each button follow as their own beats.
@@ -161,6 +162,8 @@ export default function Landing() {
       <section className="mx-auto w-full max-w-5xl px-4 py-20 sm:px-6 sm:py-28" aria-label="What Avadhi does">
         <Bento />
       </section>
+      {/* Only here: pull past the end and teal stretches up from the floor. */}
+      <StretchyFooter />
     </main>
   );
 }

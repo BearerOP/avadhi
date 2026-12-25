@@ -2,10 +2,15 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronRight, Plus } from "lucide-react";
+import { ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { useNow, useOverview } from "../../lib/use-data";
 import { formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
-import type { ServiceSummary } from "../../lib/types";
+import { groupByProject, type ProjectGroup, type ServiceSummary } from "../../lib/types";
+import { ApiError, send } from "../../lib/api";
+import Dialog from "../ui/Dialog";
+import { Field } from "../ui/controls";
+import ConfirmDialog from "./ConfirmDialog";
 import { StatusDot } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import { button } from "../ui/styles";
@@ -20,7 +25,10 @@ const GRID =
 export default function ServiceList() {
   const { data, error, isLoading, mutate } = useOverview();
   const now = useNow();
-  const [adding, setAdding] = useState(false);
+  // false: closed. true: open, new project. A string: open, into that project.
+  const [adding, setAdding] = useState<boolean | string>(false);
+  const [renaming, setRenaming] = useState<ProjectGroup | null>(null);
+  const [removing, setRemoving] = useState<ProjectGroup | null>(null);
 
   const services = data?.services;
   const down = services?.filter((service) => service.status === "down") ?? [];
@@ -90,9 +98,19 @@ export default function ServiceList() {
           </div>
         ) : (
           <ul className="divide-y divide-border">
-            {services.map((service) => (
-              <Row key={service.id} service={service} />
-            ))}
+            {groupByProject(data!).map((group) =>
+              group.single ? (
+                <Row key={group.project.id} service={group.services[0]!} />
+              ) : (
+                <ProjectRows
+                  key={group.project.id}
+                  group={group}
+                  onAdd={() => setAdding(group.project.id)}
+                  onRename={() => setRenaming(group)}
+                  onRemove={() => setRemoving(group)}
+                />
+              )
+            )}
           </ul>
         )}
       </section>
@@ -104,19 +122,124 @@ export default function ServiceList() {
       )}
 
       <ServiceIndex />
-      <ServiceDialog open={adding} onClose={() => setAdding(false)} onSaved={() => mutate()} />
+      <ServiceDialog
+        open={adding !== false}
+        onClose={() => setAdding(false)}
+        onSaved={() => mutate()}
+        projectId={typeof adding === "string" ? adding : undefined}
+      />
+      <RenameProject group={renaming} onClose={() => setRenaming(null)} onSaved={() => mutate()} />
+      <ConfirmDialog
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        title={`Delete ${removing?.project.name ?? "project"}?`}
+        body={`Its ${removing?.services.length === 1 ? "service is" : `${removing?.services.length ?? 0} services are`} removed with their checks and history, and they disappear from any status page that lists them. This cannot be undone.`}
+        action="Delete project"
+        onConfirm={async () => {
+          if (!removing) return;
+          await send("DELETE", `/project/${removing.project.id}`);
+          toast.success("Project deleted");
+          await mutate();
+        }}
+      />
     </main>
   );
 }
 
-function Row({ service }: { service: ServiceSummary }) {
+const ICON_BUTTON =
+  "grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 [&_svg]:size-4";
+
+/** A project and its services: one heading with the worst state, then a row each. */
+function ProjectRows({ group, onAdd, onRename, onRemove }: { group: ProjectGroup; onAdd: () => void; onRename: () => void; onRemove: () => void }) {
+  const { project, services } = group;
+  const down = services.filter((service) => service.status === "down").length;
+  const state = down ? "down" : services.every((service) => service.status === "pending") ? "pending" : "up";
+  return (
+    <li>
+      <div className="flex h-12 items-center gap-2.5 bg-foreground/[0.025] pl-4 pr-2 sm:pl-5 sm:pr-3">
+        <StatusDot state={state} />
+        <h2 className="min-w-0 truncate text-sm font-semibold text-foreground" title={project.name}>
+          {project.name}
+        </h2>
+        <p className="shrink-0 text-xs text-muted-foreground">
+          {services.length} {services.length === 1 ? "service" : "services"}
+          {down > 0 && <span className="text-red-600 dark:text-red-400"> · {down} down</span>}
+        </p>
+        <div className="ml-auto flex shrink-0 items-center">
+          <button type="button" className={ICON_BUTTON} onClick={onAdd} aria-label={`Add a service to ${project.name}`} title="Add a service">
+            <Plus />
+          </button>
+          <button type="button" className={ICON_BUTTON} onClick={onRename} aria-label={`Rename ${project.name}`} title="Rename">
+            <Pencil />
+          </button>
+          <button type="button" className={ICON_BUTTON} onClick={onRemove} aria-label={`Delete ${project.name}`} title="Delete project">
+            <Trash2 />
+          </button>
+        </div>
+      </div>
+      <ul className="divide-y divide-border border-t border-border">
+        {services.map((service) => (
+          <Row key={service.id} service={service} nested />
+        ))}
+      </ul>
+    </li>
+  );
+}
+
+function RenameProject({ group, onClose, onSaved }: { group: ProjectGroup | null; onClose: () => void; onSaved: () => void }) {
+  return (
+    <Dialog open={group !== null} onClose={onClose} title="Rename project">
+      {group && <RenameForm key={group.project.id} group={group} onClose={onClose} onSaved={onSaved} />}
+    </Dialog>
+  );
+}
+
+function RenameForm({ group, onClose, onSaved }: { group: ProjectGroup; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(group.project.name);
+  const [problem, setProblem] = useState("");
+  const [saving, setSaving] = useState(false);
+  return (
+    <form
+      noValidate
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (saving) return;
+        setSaving(true);
+        setProblem("");
+        try {
+          await send("PATCH", `/project/${group.project.id}`, { name });
+          toast.success("Project renamed");
+          onSaved();
+          onClose();
+        } catch (error) {
+          setProblem(error instanceof ApiError ? error.message : "Something went wrong. Try again.");
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <Field label="Name" value={name} maxLength={60} autoFocus autoComplete="off" onChange={(event) => setName(event.target.value)} error={problem || null} />
+      <div className="mt-3 flex justify-end gap-2">
+        <button type="button" className={button.ghost} onClick={onClose}>
+          Cancel
+        </button>
+        <button type="submit" className={button.primary} disabled={saving || !name.trim()}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Row({ service, nested = false }: { service: ServiceSummary; nested?: boolean }) {
   return (
     <li>
       <Link
         href={`/dashboard/${service.id}`}
         className={`${GRID} group py-3.5 outline-none transition-colors duration-150 hover:bg-foreground/[0.025] focus-visible:bg-foreground/[0.04]`}
       >
-        <div className="flex min-w-0 items-start gap-2.5">
+        {/* Indented inside the name's own column, so the other columns stay in line. */}
+        <div className={`flex min-w-0 items-start gap-2.5 ${nested ? "pl-[18px]" : ""}`}>
           <StatusDot state={service.status} className="mt-[7px]" />
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-foreground" title={service.name}>

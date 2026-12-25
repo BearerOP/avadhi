@@ -174,3 +174,49 @@ dialog.av-dialog[open]::backdrop {
     animation: none;
   }
 }
+
+/* The list of a Select: it grows from the edge of the field it hangs on. */
+.av-select {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 14px 32px -12px rgb(0 0 0 / 0.35);
+  opacity: 0;
+  transform: scale(0.97);
+  transform-origin: top center;
+  transition:
+    opacity 140ms ease-out,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    overlay 160ms allow-discrete,
+    display 160ms allow-discrete;
+}
+
+.av-select[data-side="top"] {
+  transform-origin: bottom center;
+}
+
+.av-select:popover-open {
+  opacity: 1;
+  transform: none;
+}
+
+@starting-style {
+  .av-select:popover-open {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-select {
+    transform: none;
+    transition: opacity 120ms linear, overlay 120ms allow-discrete, display 120ms allow-discrete;
+  }
+}
