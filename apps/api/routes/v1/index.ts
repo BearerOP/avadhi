@@ -5,6 +5,7 @@ import profileRouter from "./profile";
 import authRouter from "./auth";
 import notifyRouter from "./notify";
 import statusPagesRouter from "./status-pages";
+import projectsRouter from "./projects";
 
 
 const v1Router = Router();
@@ -25,6 +26,7 @@ v1Router.use("/profile", profileRouter);
 v1Router.use("/auth", authRouter);
 v1Router.use("/notify", notifyRouter);
 v1Router.use("/status-page", statusPagesRouter);
+v1Router.use("/project", projectsRouter);
     
 
 export default v1Router;

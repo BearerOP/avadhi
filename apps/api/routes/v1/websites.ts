@@ -39,12 +39,20 @@ websitesRouter.get("/overview", nextAuthSessionAuth, async (req, res) => {
     const userId = req.userId as string;
 
     const data = await cached(userId, "overview", OVERVIEW_TTL_MS, async () => {
-      const websites = await prismaClient.website.findMany({
-        where: { user_id: userId },
-        orderBy: { createdAt: "asc" },
-      });
+      const [projects, websites] = await Promise.all([
+        prismaClient.project.findMany({
+          where: { user_id: userId },
+          orderBy: { createdAt: "asc" },
+          select: { id: true, name: true, createdAt: true },
+        }),
+        prismaClient.website.findMany({
+          where: { user_id: userId },
+          orderBy: { createdAt: "asc" },
+        }),
+      ]);
       return {
         generatedAt: new Date().toISOString(),
+        projects: projects.map((project) => ({ ...project, createdAt: project.createdAt.toISOString() })),
         services: await summarizeServices(websites),
       };
     });
@@ -77,8 +85,33 @@ websitesRouter.post("/", nextAuthSessionAuth, async (req, res) => {
       return;
     }
 
+    // A service always lives in a project: an existing one of the owner's, a
+    // new one by the given name, or failing both a new one named after it.
+    const body = req.body ?? {};
+    let project: { connect: { id: string } } | { create: { name: string; user_id: string } };
+    if (typeof body.projectId === "string" && body.projectId) {
+      const owned = await prismaClient.project.findFirst({
+        where: { id: body.projectId, user_id: userId },
+        select: { id: true },
+      });
+      if (!owned) {
+        res.status(404).json({ message: "That project was not found", field: "project" });
+        return;
+      }
+      project = { connect: { id: owned.id } };
+    } else if (body.projectName !== undefined && body.projectName !== "") {
+      const projectName = cleanName(body.projectName);
+      if ("error" in projectName) {
+        res.status(400).json({ message: projectName.error, field: "project" });
+        return;
+      }
+      project = { create: { name: projectName.name, user_id: userId } };
+    } else {
+      project = { create: { name: name.name, user_id: userId } };
+    }
+
     const website = await prismaClient.website.create({
-      data: { name: name.name, url: url.url, user_id: userId },
+      data: { name: name.name, url: url.url, user: { connect: { id: userId } }, project },
     });
     invalidate(userId);
 
@@ -89,7 +122,7 @@ websitesRouter.post("/", nextAuthSessionAuth, async (req, res) => {
   } catch (error: any) {
     // Handle unique constraint violation (URL already exists)
     if (error.code === "P2002" && error.meta?.target?.includes("url")) {
-      res.status(409).json({ message: "That address is already being monitored", field: "url" });
+      res.status(409).json({ message: "You are already monitoring that address", field: "url" });
       return;
     }
 
@@ -104,12 +137,26 @@ websitesRouter.patch("/:id", nextAuthSessionAuth, async (req, res) => {
     const { id } = req.params;
     const body = req.body ?? {};
 
-    if (body.name === undefined && body.url === undefined) {
-      res.status(400).json({ message: "At least one field (name or url) is required" });
+    if (body.name === undefined && body.url === undefined && body.projectId === undefined) {
+      res.status(400).json({ message: "At least one field (name, url or project) is required" });
       return;
     }
 
-    const updateData: { name?: string; url?: string } = {};
+    const updateData: { name?: string; url?: string; project_id?: string } = {};
+    if (body.projectId !== undefined) {
+      const owned = await prismaClient.project.findFirst({
+        where: { id: String(body.projectId), user_id: userId },
+        select: { id: true },
+      });
+      if (!owned) {
+        res.status(404).json({ message: "That project was not found", field: "project" });
+        return;
+      }
+      updateData.project_id = owned.id;
+    }
+    const before = updateData.project_id
+      ? await prismaClient.website.findFirst({ where: { id, user_id: userId }, select: { project_id: true } })
+      : null;
     if (body.name !== undefined) {
       const name = cleanName(body.name);
       if ("error" in name) {
@@ -134,6 +181,12 @@ websitesRouter.patch("/:id", nextAuthSessionAuth, async (req, res) => {
       },
       data: updateData,
     });
+    // Moving the last service out of a project removes the empty project.
+    if (before?.project_id && before.project_id !== website.project_id) {
+      await prismaClient.project.deleteMany({
+        where: { id: before.project_id, user_id: userId, websites: { none: {} } },
+      });
+    }
     invalidate(userId);
 
     res.status(200).json({
@@ -146,7 +199,7 @@ websitesRouter.patch("/:id", nextAuthSessionAuth, async (req, res) => {
       return;
     }
     if (error.code === "P2002") {
-      res.status(409).json({ message: "That address is already being monitored", field: "url" });
+      res.status(409).json({ message: "You are already monitoring that address", field: "url" });
       return;
     }
     console.error("Update website error:", error);
@@ -159,12 +212,18 @@ websitesRouter.delete("/:id", nextAuthSessionAuth, async (req, res) => {
     const userId = req.userId as string;
     const { id } = req.params;
 
-    await prismaClient.website.delete({
+    const removed = await prismaClient.website.delete({
       where: {
         id,
         user_id: userId, // Ensure user can only delete their own websites
       },
     });
+    // A project is never left empty: it goes with its last service.
+    if (removed.project_id) {
+      await prismaClient.project.deleteMany({
+        where: { id: removed.project_id, user_id: userId, websites: { none: {} } },
+      });
+    }
     invalidate(userId);
 
     res.status(200).json({
