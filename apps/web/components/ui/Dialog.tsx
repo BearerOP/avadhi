@@ -17,6 +17,7 @@ interface Props {
  */
 export default function Dialog({ open, onClose, title, description, children }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -35,9 +36,14 @@ export default function Dialog({ open, onClose, title, description, children }: 
     <dialog
       ref={ref}
       onClose={onClose}
-      // A click on the backdrop lands on the dialog element itself.
+      // A click on the backdrop lands on the dialog element itself. So does one
+      // that begins inside and ends outside, as when text is selected by
+      // dragging, so the press must have been on the backdrop too.
+      onPointerDown={(event) => {
+        pressedBackdrop.current = event.target === ref.current;
+      }}
       onClick={(event) => {
-        if (event.target === ref.current) onClose();
+        if (event.target === ref.current && pressedBackdrop.current) onClose();
       }}
       className="av-dialog m-auto w-[calc(100vw-2rem)] max-w-md rounded-2xl border border-border bg-surface p-0 text-foreground shadow-2xl shadow-black/20"
     >

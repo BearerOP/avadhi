@@ -8,7 +8,8 @@ import { ApiError, send } from "../../lib/api";
 import { someNames, type IncidentDto } from "../../lib/alerts";
 import { formatDateTime, formatDuration, hostOf } from "../../lib/format";
 import { useOrgPath } from "../../lib/org";
-import { useApi, useNow } from "../../lib/use-data";
+import { useApi, useNow, useRefreshLists } from "../../lib/use-data";
+import EmptyState from "../app/EmptyState";
 import Page from "../app/Page";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 import { StatusDot } from "../uptime/Status";
@@ -22,24 +23,42 @@ export default function IncidentView({ id }: { id: string }) {
   const path = useOrgPath();
   const now = useNow(1_000);
   const { data, error, mutate } = useApi<IncidentDto>(`/incident/${id}`, { refreshInterval: (current) => (current?.resolvedAt ? 0 : 5_000) });
+  const refreshLists = useRefreshLists();
   const [busy, setBusy] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
 
+  if (!data && error) {
+    const missing = error.status === 404;
+    return (
+      <Shell body="full">
+        <EmptyState
+          drawing="missing"
+          title={missing ? "This incident does not exist" : "The incident could not be loaded"}
+          action={
+            missing ? (
+              <Link href={path("/incidents")} className={button.secondary}>
+                All incidents
+              </Link>
+            ) : (
+              <button type="button" className={button.secondary} onClick={() => mutate()}>
+                Try again
+              </button>
+            )
+          }
+        >
+          {missing ? "Its monitor may have been deleted, or it belongs to a team you are not in." : error.message}
+        </EmptyState>
+      </Shell>
+    );
+  }
   if (!data) {
     return (
       <Shell>
-        {error ? (
-          <div className="py-24 text-center">
-            <p className="text-base font-medium">{error.status === 404 ? "This incident does not exist" : "The incident could not be loaded"}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{error.status === 404 ? "Its monitor may have been deleted, or it belongs to a team you are not in." : error.message}</p>
-          </div>
-        ) : (
-          <div className="animate-pulse" aria-hidden="true">
-            <div className="h-8 w-64 rounded bg-foreground/10" />
-            <div className="mt-2 h-4 w-48 rounded bg-foreground/[0.07]" />
-            <div className="mt-6 h-56 rounded-2xl bg-foreground/[0.05]" />
-          </div>
-        )}
+        <div className="animate-pulse" aria-hidden="true">
+          <div className="h-8 w-64 rounded bg-foreground/10" />
+          <div className="mt-2 h-4 w-48 rounded bg-foreground/[0.07]" />
+          <div className="mt-6 h-56 rounded-2xl bg-foreground/[0.05]" />
+        </div>
       </Shell>
     );
   }
@@ -48,7 +67,7 @@ export default function IncidentView({ id }: { id: string }) {
     setBusy(action);
     try {
       await send("POST", `/incident/${id}/${action}`);
-      await mutate();
+      await refreshLists();
       toast.success(done);
     } catch (problem) {
       toast.error(problem instanceof ApiError ? problem.message : "Something went wrong. Try again.");
@@ -139,7 +158,7 @@ export default function IncidentView({ id }: { id: string }) {
         action="Close incident"
         onConfirm={async () => {
           await send("POST", `/incident/${id}/resolve`);
-          await mutate();
+          await refreshLists();
           toast.success("Incident closed");
         }}
       />
@@ -147,10 +166,10 @@ export default function IncidentView({ id }: { id: string }) {
   );
 }
 
-function Shell({ title = "Incident", actions, children }: { title?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode }) {
+function Shell({ title = "Incident", body = "narrow", actions, children }: { title?: React.ReactNode; body?: "narrow" | "full"; actions?: React.ReactNode; children: React.ReactNode }) {
   const path = useOrgPath();
   return (
-    <Page body="narrow" title={title} crumbs={[{ label: "Incidents", href: path("/incidents") }]} actions={actions}>
+    <Page body={body} title={title} crumbs={[{ label: "Incidents", href: path("/incidents") }]} actions={actions}>
       {children}
     </Page>
   );

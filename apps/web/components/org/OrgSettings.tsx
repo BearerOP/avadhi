@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { ApiError, api, send } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { useOrg, useOrgPath, useOrgSlug, useOrgs, type PeopleDto } from "../../lib/org";
-import { useApi } from "../../lib/use-data";
+import { useApi, useOlder } from "../../lib/use-data";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
 import { ActionRow, Group, Rows, SettingsPage } from "../app/Settings";
 import { BusyLabel } from "../ui/controls";
@@ -219,11 +219,9 @@ function Audit() {
   const slug = useOrgSlug();
   const path = `/org/${slug}/audit`;
   const { data, error } = useApi<Entry[]>(path);
-  const [more, setMore] = useState<Entry[]>([]);
-  const [ended, setEnded] = useState(false);
+  const { rows: entries, more, hold, add } = useOlder(data, (entry) => entry.createdAt);
   const [busy, setBusy] = useState(false);
   if (!data) return <p className="text-sm text-muted-foreground">{error?.message ?? "Loading…"}</p>;
-  const entries = [...data, ...more];
 
   return (
     <>
@@ -241,17 +239,17 @@ function Audit() {
           </li>
         ))}
       </ul>
-      {!ended && entries.length >= 50 && (
+      {(more ?? data.length >= 50) && (
         <button
           type="button"
           className={`${button.ghost} mt-3`}
           disabled={busy}
           onClick={async () => {
             setBusy(true);
+            hold();
             try {
               const next = await api<Entry[]>(`${path}?before=${encodeURIComponent(entries.at(-1)!.createdAt)}`);
-              setMore((list) => [...list, ...next]);
-              if (next.length < 50) setEnded(true);
+              add(next, next.length >= 50);
             } catch {
               toast.error("The older entries could not be loaded.");
             } finally {

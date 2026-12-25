@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useSWRConfig } from "swr";
 import { Pencil, Plus, Trash2, UsersRound, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, send } from "../../lib/api";
@@ -15,6 +16,7 @@ import Menu from "../ui/Menu";
 import { BusyLabel, Field } from "../ui/controls";
 import { Select } from "../ui/Select";
 import { button, small } from "../ui/styles";
+import EmptyState from "../app/EmptyState";
 import Alerts from "./Alerts";
 import { failed } from "./Members";
 
@@ -42,7 +44,9 @@ export default function Teams({ people, onChanged, frame }: { people: PeopleDto;
       }
     >
       {people.teams.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border px-5 py-12 text-center text-sm text-muted-foreground">You are not in a team yet. Ask an admin to add you to one.</p>
+        <EmptyState inColumn drawing="team" title="You are not in a team yet">
+          Teams own the monitors and hear about their outages. Ask an admin to add you to one.
+        </EmptyState>
       ) : (
         <Rows>
           {people.teams.map((team) => (
@@ -68,14 +72,18 @@ export function TeamPage({ id }: { id: string }) {
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const team = people?.teams.find((entry) => entry.id === id);
-  const refresh = () => Promise.all([mutate(), orgs.mutate()]);
+  const { mutate: mutateAll } = useSWRConfig();
+  // The alert levels below name the team's people too.
+  const refresh = () => Promise.all([mutate(), orgs.mutate(), mutateAll((key) => Array.isArray(key) && key[0] === `/team/${id}/alerts`)]);
   const back = { label: "Teams", href: path("/settings/teams") };
 
   if (!people || !team) {
     return (
       <SettingsPage title={known?.name ?? "Team"} back={back}>
         {people || error ? (
-          <p className="text-sm text-muted-foreground">{people ? "This team does not exist, or you are not in it." : error?.message}</p>
+          <EmptyState inColumn drawing={people ? "team" : "missing"} title={people ? "This team does not exist" : "The team could not be loaded"}>
+            {people ? "It may have been deleted, or you are not in it." : error?.message}
+          </EmptyState>
         ) : (
           <div className="h-56 animate-pulse rounded-xl bg-foreground/[0.05]" aria-hidden="true" />
         )}

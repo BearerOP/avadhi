@@ -16,7 +16,7 @@ interface Props {
 const BODY = {
   full: "flex flex-1 flex-col pb-24 md:pb-16",
   wide: "mx-auto w-full max-w-5xl px-4 pb-24 pt-6 md:px-8 md:pt-8",
-  narrow: "mx-auto w-full max-w-2xl px-4 pb-24 pt-5 md:px-0 md:pt-8",
+  narrow: "mx-auto w-full max-w-2xl px-4 pb-24 pt-5 md:max-w-[45rem] md:px-6 md:pt-8",
 };
 
 /** A page inside an organization: a slim bar that says where you are and what you can do, then the page. */

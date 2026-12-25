@@ -5,6 +5,7 @@ import { FolderInput, Pause, Play, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, send } from "../../lib/api";
 import { kindOf } from "../../lib/monitor";
+import { OVERLAY } from "../../lib/utils";
 import type { MonitorFilter, Show } from "../../lib/monitor-filter";
 import type { Overview, ProjectGroup } from "../../lib/types";
 import Dialog from "../ui/Dialog";
@@ -31,7 +32,7 @@ export function FilterBar({ groups, filter, onChange, selecting, onSelecting }: 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey || target.closest("input, textarea, select, [contenteditable], dialog")) return;
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey || target.closest("input, textarea, select, [contenteditable]") || document.querySelector(OVERLAY)) return;
       event.preventDefault();
       input.current?.focus();
     };

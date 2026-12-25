@@ -3,10 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { Bell, BellRing, Download, ExternalLink, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
-import { useApi, useNow, useOverview, useServiceDetail } from "../../lib/use-data";
+import { useApi, useNow, useOverview, useRefreshLists, useServiceDetail } from "../../lib/use-data";
 import { useOrgPath } from "../../lib/org";
 import EscalationDialog from "./EscalationDialog";
 import TestAlert from "../alerts/TestAlert";
@@ -18,6 +17,7 @@ import { everyText, isHttp, kindOf } from "../../lib/monitor";
 import { StatusDot, STATE_LABEL } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import ResponseChart from "../uptime/ResponseChart";
+import EmptyState from "../app/EmptyState";
 import Page from "../app/Page";
 import Menu from "../ui/Menu";
 import { Segmented } from "../ui/controls";
@@ -38,38 +38,42 @@ export default function ServiceView({ id }: { id: string }) {
   const [range, setRange] = useState<RangeKey>("24h");
   const { data, error, mutate } = useServiceDetail(id, range);
   const { data: overview } = useOverview();
-  const { mutate: mutateAll } = useSWRConfig();
+  const refreshLists = useRefreshLists();
   const router = useRouter();
   const now = useNow();
   const path = useOrgPath();
   const [deleting, setDeleting] = useState(false);
+  // Just deleted here: its page is being left, and is not reported missing.
+  const [deleted, setDeleted] = useState(false);
   const [alerts, setAlerts] = useState(false);
   const [testing, setTesting] = useState(false);
   // The stored incident: who has been told so far, and whether someone is on it.
   const alerting = useApi<OpenIncident>(`/website/${id}/incident`, { refreshInterval: 30_000 });
   const [allChecks, setAllChecks] = useState(false);
 
-  // Everything that lists services is refreshed after a change to one.
-  const refreshLists = () =>
-    mutateAll((key) => Array.isArray(key) && typeof key[0] === "string" && key[0].startsWith("/website"));
-
-  if (!data) {
-    if (error) {
+  if (!data || deleted) {
+    if (error && !deleted) {
       const missing = error.status === 404;
       return (
-        <Shell>
-          <div className="py-24 text-center">
-            <p className="text-base font-medium">{missing ? "This monitor does not exist" : "The monitor could not be loaded"}</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {missing ? "It may have been deleted, or it belongs to a team you are not in." : error.message}
-            </p>
-            {!missing && (
-              <button type="button" className={`${button.secondary} mt-5`} onClick={() => mutate()}>
-                Try again
-              </button>
-            )}
-          </div>
-        </Shell>
+        <Page body="full" title="Monitor" crumbs={[{ label: "Monitors", href: path() }]}>
+          <EmptyState
+            drawing="missing"
+            title={missing ? "This monitor does not exist" : "The monitor could not be loaded"}
+            action={
+              missing ? (
+                <Link href={path()} className={button.secondary}>
+                  All monitors
+                </Link>
+              ) : (
+                <button type="button" className={button.secondary} onClick={() => mutate()}>
+                  Try again
+                </button>
+              )
+            }
+          >
+            {missing ? "It may have been deleted, or it belongs to a team you are not in." : error.message}
+          </EmptyState>
+        </Page>
       );
     }
     return (
@@ -112,7 +116,7 @@ export default function ServiceView({ id }: { id: string }) {
                 try {
                   await send("PUT", `/website/${service.id}/paused`, { paused: !service.paused });
                   toast.success(service.paused ? "Monitored again" : "Paused. It is not checked and alerts nobody.");
-                  await Promise.all([mutate(), refreshLists()]);
+                  await refreshLists();
                 } catch (error) {
                   toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
                 }
@@ -210,7 +214,7 @@ export default function ServiceView({ id }: { id: string }) {
                 try {
                   await send("POST", `/incident/${alerting.data!.open!.id}/ack`);
                   toast.success("Acknowledged. It will not be escalated further.");
-                  await alerting.mutate();
+                  await refreshLists();
                 } catch (error) {
                   toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
                 }
@@ -324,8 +328,9 @@ export default function ServiceView({ id }: { id: string }) {
         onConfirm={async () => {
           await send("DELETE", `/website/${service.id}`);
           toast.success("Monitor deleted");
+          setDeleted(true);
           router.replace(path());
-          refreshLists();
+          void refreshLists();
         }}
       />
     </Shell>

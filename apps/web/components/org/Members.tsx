@@ -1,11 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { MoreHorizontal, Plus, UserMinus } from "lucide-react";
 import { toast } from "sonner";
 import { send } from "../../lib/api";
 import { timeAgo } from "../../lib/format";
-import { ORG_ROLES, orgRoleName, teamRoleName, useOrg, useOrgSlug, type OrgRole, type PeopleDto } from "../../lib/org";
+import { ORG_ROLES, orgRoleName, teamRoleName, useOrg, useOrgSlug, useOrgs, type OrgRole, type PeopleDto } from "../../lib/org";
 import { useNow } from "../../lib/use-data";
 import { SettingsPage, type Frame } from "../app/Settings";
 import ConfirmDialog from "../dashboard/ConfirmDialog";
@@ -20,10 +21,14 @@ export const failed = (error: unknown) => toast.error(error instanceof Error ? e
 export default function Members({ people, onChanged, frame }: { people: PeopleDto; onChanged: () => Promise<unknown>; frame: Frame }) {
   const slug = useOrgSlug();
   const org = useOrg();
+  const orgs = useOrgs();
+  const router = useRouter();
   const now = useNow();
   const [inviting, setInviting] = useState(false);
   const [removing, setRemoving] = useState<PeopleDto["members"][number] | null>(null);
   const [pending, setPending] = useState<string | null>(null);
+
+  const leaving = removing !== null && removing.id === people.me;
 
   const mayInvite = people.canManage || people.teams.some((team) => team.canManage);
   const owners = people.members.filter((member) => member.role === "OWNER").length;
@@ -86,7 +91,15 @@ export default function Members({ people, onChanged, frame }: { people: PeopleDt
                     options={ORG_ROLES.filter((role) => role.value !== "OWNER" || people.canOwn)}
                     onChange={(role: OrgRole) => {
                       if (role === member.role) return;
-                      void run(member.id, () => send("PATCH", `/org/${slug}/members/${member.id}`, { role }), `${member.name || member.email} is now ${orgRoleName(role)}`);
+                      void run(
+                        member.id,
+                        async () => {
+                          await send("PATCH", `/org/${slug}/members/${member.id}`, { role });
+                          // The sidebar and the settings go by one's own role.
+                          if (member.id === people.me) await orgs.mutate();
+                        },
+                        `${member.name || member.email} is now ${orgRoleName(role)}`
+                      );
                     }}
                     className="!h-9 !w-28 shrink-0"
                   />
@@ -126,24 +139,26 @@ export default function Members({ people, onChanged, frame }: { people: PeopleDt
                       {expired ? " · expired" : now ? ` · sent ${timeAgo(invitation.sentAt, now)}` : ""}
                     </p>
                   </div>
-                  <div className="flex shrink-0 gap-1">
-                    <button
-                      type="button"
-                      className={`${button.ghost} h-9 px-3`}
-                      disabled={pending === invitation.id}
-                      onClick={() => run(invitation.id, () => send("POST", `/org/${slug}/invitations/${invitation.id}/resend`), "Sent again. The earlier link no longer works.")}
-                    >
-                      Send again
-                    </button>
-                    <button
-                      type="button"
-                      className={`${button.ghost} h-9 px-3`}
-                      disabled={pending === invitation.id}
-                      onClick={() => run(invitation.id, () => send("DELETE", `/org/${slug}/invitations/${invitation.id}`), "Invitation withdrawn")}
-                    >
-                      Withdraw
-                    </button>
-                  </div>
+                  {invitation.canManage !== false && (
+                    <div className="flex shrink-0 gap-1">
+                      <button
+                        type="button"
+                        className={`${button.ghost} h-9 px-3`}
+                        disabled={pending === invitation.id}
+                        onClick={() => run(invitation.id, () => send("POST", `/org/${slug}/invitations/${invitation.id}/resend`), "Sent again. The earlier link no longer works.")}
+                      >
+                        Send again
+                      </button>
+                      <button
+                        type="button"
+                        className={`${button.ghost} h-9 px-3`}
+                        disabled={pending === invitation.id}
+                        onClick={() => run(invitation.id, () => send("DELETE", `/org/${slug}/invitations/${invitation.id}`), "Invitation withdrawn")}
+                      >
+                        Withdraw
+                      </button>
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -155,12 +170,18 @@ export default function Members({ people, onChanged, frame }: { people: PeopleDt
       <ConfirmDialog
         open={removing !== null}
         onClose={() => setRemoving(null)}
-        title={`Remove ${removing?.name || removing?.email || "member"}?`}
-        body={`They lose access to ${org?.name ?? "the organization"} at once and are taken out of its alert levels. What they added stays.`}
-        action="Remove"
+        title={leaving ? `Leave ${org?.name ?? "the organization"}?` : `Remove ${removing?.name || removing?.email || "member"}?`}
+        body={leaving ? "You lose access at once. Someone has to invite you before you can come back." : `They lose access to ${org?.name ?? "the organization"} at once and are taken out of its alert levels. What they added stays.`}
+        action={leaving ? "Leave" : "Remove"}
         onConfirm={async () => {
           if (!removing) return;
           await send("DELETE", `/org/${slug}/members/${removing.id}`);
+          if (leaving) {
+            // The list first, or the dashboard would lead back here.
+            await orgs.mutate();
+            router.replace("/dashboard");
+            return;
+          }
           await onChanged();
           toast.success("Removed");
         }}

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Plus, Search } from "lucide-react";
 import { useOrgPath } from "../../lib/org";
+import { OVERLAY } from "../../lib/utils";
 import { useOpenIncidents, useOverview } from "../../lib/use-data";
 import { NAV } from "../layout/nav-links";
 import ThemeToggle from "../layout/ThemeToggle";
@@ -90,9 +91,13 @@ function useShortcuts(setSearching: (update: (on: boolean) => boolean) => void, 
   const router = useRouter();
   const path = useOrgPath();
   const pressedG = useRef(0);
+  const typed = useRef<{ field: Element; at: number } | null>(null);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      const field = (event.target as HTMLElement).closest("input, textarea, [contenteditable]");
+      // Escape is meant to leave the field, so what follows it is not typing.
+      if (field) typed.current = event.key === "Escape" ? null : { field, at: Date.now() };
       if (event.isComposing || event.repeat) return;
       const key = event.key.toLowerCase();
       if (key === "k" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
@@ -103,7 +108,13 @@ function useShortcuts(setSearching: (update: (on: boolean) => boolean) => void, 
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable], dialog, [popover]")) return;
+      if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable], dialog, [popover]") || document.querySelector(OVERLAY)) return;
+      // A field that goes away while someone types, as when what was typed is
+      // added to a list, leaves the next letters to the page. They are no shortcuts.
+      if (typed.current && !typed.current.field.isConnected && Date.now() - typed.current.at < 1_000) {
+        typed.current.at = Date.now();
+        return;
+      }
       if (Date.now() - pressedG.current < 1_000) {
         pressedG.current = 0;
         const link = NAV.find((entry) => entry.key === key);

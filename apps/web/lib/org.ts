@@ -38,6 +38,8 @@ export interface PeopleDto {
     invitedBy: string | null;
     sentAt: string;
     expiresAt: string;
+    /** False when this person may not send it again or withdraw it. */
+    canManage?: boolean;
   }[];
 }
 

@@ -4,13 +4,14 @@ import { useCallback, useState } from "react";
 import Link from "next/link";
 import { Bell, Check, Minus, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useIncidents, useNow, useOverview } from "../../lib/use-data";
+import { useNow, useOpenIncidents, useOverview, useRefreshLists } from "../../lib/use-data";
 import { useOrgPath } from "../../lib/org";
 import { matches, useMonitorFilter } from "../../lib/monitor-filter";
 import { formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
 import { groupByProject, type ProjectGroup, type ServiceSummary } from "../../lib/types";
 import { ApiError, send } from "../../lib/api";
 import { isHttp, kindOf } from "../../lib/monitor";
+import EmptyState from "../app/EmptyState";
 import Page, { GroupBar } from "../app/Page";
 import Dialog from "../ui/Dialog";
 import Menu from "../ui/Menu";
@@ -35,10 +36,8 @@ export default function ServiceList() {
   const [renaming, setRenaming] = useState<ProjectGroup | null>(null);
   const [removing, setRemoving] = useState<ProjectGroup | null>(null);
   const [alerts, setAlerts] = useState<string | null>(null);
-  const incidents = useIncidents();
-  const open = incidents.data?.open.filter((incident) => !incident.test) ?? [];
-  // Pausing closes incidents, so both lists are read again.
-  const reload = () => Promise.all([mutate(), incidents.mutate()]);
+  const open = useOpenIncidents();
+  const reload = useRefreshLists();
   const { filter, change, clear, active } = useMonitorFilter();
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -83,6 +82,8 @@ export default function ServiceList() {
   const reporting = services?.filter((service) => service.status === "up" || service.status === "down") ?? [];
   const paused = services?.filter((service) => service.status === "paused").length ?? 0;
 
+  const onlyDown = filter.show === "down" && !filter.q && !filter.kind && !filter.project;
+
   return (
     <Page
       title="Monitors"
@@ -104,7 +105,8 @@ export default function ServiceList() {
         )
       }
       actions={
-        mayAdd && (
+        // With no monitors the button is in the middle of the page.
+        mayAdd && Boolean(services?.length) && (
           // A phone has the same button in the bar above.
           <Link href={path("/new")} className={`${button.primary} ${small} max-md:hidden`}>
             <Plus />
@@ -126,12 +128,17 @@ export default function ServiceList() {
       )}
 
       {services && services.length > 0 && lists.length === 0 ? (
-        <div className="px-5 py-20 text-center">
-          <p className="text-sm text-muted-foreground">{filter.show === "down" && !filter.q && !filter.kind && !filter.project ? "Nothing is down." : "No monitor matches."}</p>
-          <button type="button" className={`${button.secondary} mt-4`} onClick={clear}>
-            Show all
-          </button>
-        </div>
+        <EmptyState
+          drawing={onlyDown ? "monitors" : "search"}
+          title={onlyDown ? "Nothing is down" : "No monitor matches"}
+          action={
+            <button type="button" className={button.secondary} onClick={clear}>
+              Show all
+            </button>
+          }
+        >
+          {onlyDown ? "Every monitor passed its last checks. One that stops answering appears here." : "Try another name or address, or take a filter away."}
+        </EmptyState>
       ) : services && services.length > 0 ? (
         <>
           <Columns />
@@ -177,27 +184,32 @@ export default function ServiceList() {
           </p>
         </>
       ) : services ? (
-        <div className="grid flex-1 place-items-center px-5 py-24 text-center">
-          <div>
-            <p className="text-base font-medium text-foreground">{mayAdd ? "Add your first monitor" : "No monitors yet"}</p>
-            <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
-              {mayAdd ? "Give Avadhi an address. It is checked around the clock, and its history builds up here." : "Your teams have none yet, or you are not in a team. An admin can add you to one."}
-            </p>
-            {mayAdd && (
-              <Link href={path("/new")} className={`${button.primary} mt-5`}>
+        <EmptyState
+          drawing="monitors"
+          title={mayAdd ? "Add your first monitor" : "No monitors yet"}
+          action={
+            mayAdd && (
+              <Link href={path("/new")} className={button.primary}>
                 <Plus />
                 Add monitor
               </Link>
-            )}
-          </div>
-        </div>
+            )
+          }
+        >
+          {mayAdd ? "Give Avadhi an address. It is checked around the clock, and its history builds up here." : "Your teams have none yet, or you are not in a team. An admin can add you to one."}
+        </EmptyState>
       ) : error ? (
-        <div className="px-5 py-24 text-center">
-          <p className="text-sm text-foreground">{error.message ?? "The monitors could not be loaded."}</p>
-          <button type="button" className={`${button.secondary} mt-4`} onClick={() => mutate()}>
-            Try again
-          </button>
-        </div>
+        <EmptyState
+          drawing="missing"
+          title="The monitors could not be loaded"
+          action={
+            <button type="button" className={button.secondary} onClick={() => mutate()}>
+              Try again
+            </button>
+          }
+        >
+          {error.message}
+        </EmptyState>
       ) : (
         isLoading && (
           <>

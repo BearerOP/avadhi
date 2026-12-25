@@ -15,11 +15,20 @@ interface Props {
 }
 
 export default function ConfirmDialog({ open, onClose, title, body, action, onConfirm }: Props) {
+  return (
+    <Dialog open={open} onClose={onClose} title={title} description={body}>
+      <Actions onClose={onClose} action={action} onConfirm={onConfirm} />
+    </Dialog>
+  );
+}
+
+/** Apart from the dialog, which drops it on closing: each opening starts without the last one's error. */
+function Actions({ onClose, action, onConfirm }: Pick<Props, "onClose" | "action" | "onConfirm">) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
 
   return (
-    <Dialog open={open} onClose={onClose} title={title} description={body}>
+    <>
       <p role="alert" className="min-h-5 text-sm text-red-600 dark:text-red-400">
         {problem}
       </p>
@@ -47,6 +56,6 @@ export default function ConfirmDialog({ open, onClose, title, body, action, onCo
           {busy ? "Working…" : action}
         </button>
       </div>
-    </Dialog>
+    </>
   );
 }

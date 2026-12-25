@@ -50,6 +50,17 @@ export function writeEntry(userId: string | null, key: string, data: unknown) {
   }
 }
 
+export function removeEntry(userId: string | null, key: string) {
+  if (!userId) return;
+  const full = storageKey(userId, key);
+  parsed.set(full, null);
+  try {
+    localStorage.removeItem(full);
+  } catch {
+    // Blocked storage held nothing.
+  }
+}
+
 // Keeps the newest entries only, so months of visited services cannot fill
 // the browser's storage.
 function prune(userId: string) {

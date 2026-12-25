@@ -28,6 +28,7 @@ interface Entry {
  */
 export default function CommandMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
   useEffect(() => {
     if (open && !dialog.current?.open) dialog.current?.showModal();
     if (!open && dialog.current?.open) dialog.current.close();
@@ -38,7 +39,11 @@ export default function CommandMenu({ open, onClose }: { open: boolean; onClose:
       ref={dialog}
       aria-label="Search"
       onClose={onClose}
-      onClick={(event) => event.target === dialog.current && onClose()}
+      // Selecting text by dragging out of the field is not a click on the backdrop.
+      onPointerDown={(event) => {
+        pressedBackdrop.current = event.target === dialog.current;
+      }}
+      onClick={(event) => event.target === dialog.current && pressedBackdrop.current && onClose()}
       className="mx-auto mt-[12dvh] w-[calc(100vw-2rem)] max-w-xl overflow-clip rounded-2xl border border-border bg-surface p-0 text-foreground shadow-2xl shadow-black/30 backdrop:bg-black/40"
     >
       {open && <Results onClose={onClose} />}

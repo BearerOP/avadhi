@@ -7,7 +7,8 @@ import { api } from "../../lib/api";
 import type { IncidentPage, IncidentRow } from "../../lib/alerts";
 import { formatDateTime, formatDuration } from "../../lib/format";
 import { useOrgPath, useOrgSlug } from "../../lib/org";
-import { useIncidents, useNow } from "../../lib/use-data";
+import { useIncidents, useNow, useOlder } from "../../lib/use-data";
+import EmptyState from "../app/EmptyState";
 import Page, { GroupBar } from "../app/Page";
 import { StatusDot } from "../uptime/Status";
 import { button } from "../ui/styles";
@@ -17,13 +18,11 @@ export default function IncidentList() {
   const now = useNow();
   const base = `/incident?org=${encodeURIComponent(slug ?? "")}`;
   const { data, error, mutate } = useIncidents(15_000);
-  const [older, setOlder] = useState<{ rows: IncidentRow[]; more: boolean } | null>(null);
+  const { rows: past, more: evenOlder, hold, add } = useOlder(data?.past, (row) => row.startedAt);
   const [busy, setBusy] = useState(false);
 
-  // The first page moves on as incidents close, so what is loaded twice is dropped.
-  const past = [...new Map([...(data?.past ?? []), ...(older?.rows ?? [])].map((row) => [row.id, row])).values()];
   const outages = data?.open.filter((row) => !row.test) ?? [];
-  const more = older ? older.more : data?.more;
+  const more = evenOlder ?? data?.more;
 
   return (
     <Page
@@ -40,12 +39,17 @@ export default function IncidentList() {
     >
       {!data ? (
         error ? (
-          <div className="py-24 text-center">
-            <p className="text-sm">{error.message}</p>
-            <button type="button" className={`${button.secondary} mt-4`} onClick={() => mutate()}>
-              Try again
-            </button>
-          </div>
+          <EmptyState
+            drawing="missing"
+            title="The incidents could not be loaded"
+            action={
+              <button type="button" className={button.secondary} onClick={() => mutate()}>
+                Try again
+              </button>
+            }
+          >
+            {error.message}
+          </EmptyState>
         ) : (
           <div className="animate-pulse" aria-hidden="true">
             <div className="h-10 border-b border-border bg-foreground/[0.03]" />
@@ -63,12 +67,9 @@ export default function IncidentList() {
             <IncidentRows title="Past" rows={past} now={now} />
           ) : (
             data.open.length === 0 && (
-              <div className="grid flex-1 place-items-center px-5 py-24 text-center">
-                <div>
-                  <p className="text-base font-medium">No incidents yet</p>
-                  <p className="mt-1 text-sm text-muted-foreground text-pretty">When a monitor goes down it is listed here.</p>
-                </div>
-              </div>
+              <EmptyState drawing="incidents" title="No incidents yet">
+                When a monitor goes down it is listed here, with who was told and who is on it.
+              </EmptyState>
             )
           )}
           {more && (
@@ -78,9 +79,10 @@ export default function IncidentList() {
               disabled={busy}
               onClick={async () => {
                 setBusy(true);
+                hold();
                 try {
                   const next = await api<IncidentPage>(`${base}&before=${encodeURIComponent(past.at(-1)!.startedAt)}`);
-                  setOlder((current) => ({ rows: [...(current?.rows ?? []), ...next.past], more: next.more }));
+                  add(next.past, next.more);
                 } catch {
                   toast.error("The older incidents could not be loaded.");
                 } finally {

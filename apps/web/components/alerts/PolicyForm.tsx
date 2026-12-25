@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Mail, Plus, User, Users, Webhook, X } from "lucide-react";
 import { ApiError } from "../../lib/api";
 import { minutesText, ROLE_GROUP, type Choices, type LevelWho, type Policy, type Step } from "../../lib/alerts";
@@ -17,6 +18,8 @@ const ROLES: TeamRole[] = ["LEAD", "RESPONDER", "VIEWER"];
 type Row = Step & { key: number };
 type Group = "roles" | "users" | "channels" | "emails";
 const GROUP_ICON = { roles: Users, users: User, channels: Webhook, emails: Mail };
+const rowsOf = (policy: Policy): Row[] => policy.steps.map((step, key) => ({ ...step, key }));
+const plain = ({ steps, repeats, repeatAfter }: Policy) => JSON.stringify({ steps, repeats, repeatAfter });
 const isEmpty = (step: Step) => step.emails.length + step.users.length + step.roles.length + step.channels.length === 0;
 
 interface Props {
@@ -30,8 +33,9 @@ interface Props {
 
 /** Who is told, level by level. Used for a team and for a project of its own. */
 export default function PolicyForm({ policy, choices, onSave, onCancel, onlyChanges = false }: Props) {
-  const nextKey = useRef(policy.steps.length);
-  const [rows, setRows] = useState<Row[]>(() => policy.steps.map((step, key) => ({ ...step, key })));
+  // The saved levels take the first numbers.
+  const nextKey = useRef(MAX_LEVELS);
+  const [rows, setRows] = useState<Row[]>(() => rowsOf(policy));
   const [repeats, setRepeats] = useState(String(policy.repeats));
   const [repeatAfter, setRepeatAfter] = useState(String(policy.repeatAfter));
   // The level an address is being typed into.
@@ -41,7 +45,22 @@ export default function PolicyForm({ policy, choices, onSave, onCancel, onlyChan
   const [busy, setBusy] = useState(false);
 
   const value = (): Policy => ({ steps: rows.map(({ key: _key, ...step }) => step), repeats: Number(repeats), repeatAfter: Number(repeatAfter) });
-  const changed = JSON.stringify(value()) !== JSON.stringify({ steps: policy.steps, repeats: policy.repeats, repeatAfter: policy.repeatAfter });
+  const changed = plain(value()) !== plain(policy);
+
+  // Saved anew, here or by someone else: shown, unless there are changes here.
+  // Those stay, without the people and channels that are gone.
+  const [base, setBase] = useState(policy);
+  if (plain(base) !== plain(policy)) {
+    setBase(policy);
+    if (plain(value()) === plain(base)) {
+      setRows(rowsOf(policy));
+      setRepeats(String(policy.repeats));
+      setRepeatAfter(String(policy.repeatAfter));
+      setTyping(null);
+    } else {
+      setRows(rows.map((row) => ({ ...row, users: row.users.filter((id) => choices.people.some((person) => person.id === id)), channels: row.channels.filter((id) => choices.channels.some((channel) => channel.id === id)) })));
+    }
+  }
 
   const change = (key: number, patch: Partial<Step>) => {
     setProblem("");
@@ -71,18 +90,24 @@ export default function PolicyForm({ policy, choices, onSave, onCancel, onlyChan
     },
   ];
 
-  /** Adds what was typed. False when it is not an address, which stays to be corrected. */
-  const addTyped = (row: Row) => {
+  /** Adds what was typed, unless it is not an address: that stays to be corrected. */
+  const addTyped = (row: Row, another = false) => {
     const entries = typed.toLowerCase().split(/[\s,;]+/).filter(Boolean);
     const bad = entries.find((entry) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry));
     if (bad) {
       setProblem(`"${bad}" is not an email address`);
-      return false;
+      return;
     }
     if (entries.length > 0) change(row.key, { emails: [...new Set([...row.emails, ...entries])] });
-    setTyping(null);
+    if (!another) setTyping(null);
     setTyped("");
-    return true;
+  };
+
+  /** Closes the email field and moves on to the level's Add button, which takes its place. */
+  const leaveField = (field: HTMLElement, close: () => void) => {
+    const place = field.parentElement;
+    flushSync(close);
+    place?.querySelector<HTMLElement>("[aria-haspopup=menu]")?.focus();
   };
 
   return (
@@ -180,14 +205,19 @@ export default function PolicyForm({ policy, choices, onSave, onCancel, onlyChan
                   }}
                   onBlur={() => addTyped(row)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === ",") {
+                    // A comma is followed by the next address, so the field stays.
+                    if (event.key === ",") {
                       event.preventDefault();
-                      addTyped(row);
+                      addTyped(row, true);
+                    }
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      leaveField(event.currentTarget, () => addTyped(row));
                     }
                     if (event.key === "Escape") {
                       event.preventDefault();
                       event.stopPropagation();
-                      setTyping(null);
+                      leaveField(event.currentTarget, () => setTyping(null));
                     }
                   }}
                   className={`${inputClass} !h-8 !w-56 max-w-full`}

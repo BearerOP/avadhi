@@ -47,7 +47,7 @@ export default function Alerts({ teamId }: { teamId: string }) {
             <div className="rounded-xl border border-border bg-surface p-4">
             {data.canEdit ? (
               <PolicyForm
-                key={`${data.team.id}:${JSON.stringify(data.policy)}`}
+                key={data.team.id}
                 policy={data.policy}
                 choices={data}
                 onlyChanges

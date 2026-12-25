@@ -24,6 +24,10 @@ export default function TestAlert({ open, onClose, monitor, levels }: Props) {
   const path = useOrgPath();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const close = () => {
+    setProblem("");
+    onClose();
+  };
 
   const start = async () => {
     setBusy(true);
@@ -41,14 +45,14 @@ export default function TestAlert({ open, onClose, monitor, levels }: Props) {
   };
 
   return (
-    <Dialog open={open} onClose={onClose} title="Send a test alert" description={`It says that ${monitor.name} is down, and that it is a test. Later levels are told too if nobody acknowledges it.`}>
+    <Dialog open={open} onClose={close} title="Send a test alert" description={`It says that ${monitor.name} is down, and that it is a test. Later levels are told too if nobody acknowledges it.`}>
       <LevelList levels={levels} />
       <p className="mt-3 text-sm text-muted-foreground text-pretty">It ends by itself after 30 minutes and does not count as downtime.</p>
       <p role="alert" className="mt-2 min-h-5 text-sm text-red-600 dark:text-red-400">
         {problem}
       </p>
       <div className="mt-2 flex justify-end gap-2">
-        <button type="button" className={button.ghost} onClick={onClose}>
+        <button type="button" className={button.ghost} onClick={close}>
           Cancel
         </button>
         <button type="button" className={button.primary} disabled={busy} onClick={start}>

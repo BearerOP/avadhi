@@ -4,7 +4,6 @@ import { someNames, type LevelWho } from "../../lib/alerts";
 import { useId, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { ChevronRight, Play, Plus, X } from "lucide-react";
 import { ApiError, send } from "../../lib/api";
@@ -12,7 +11,8 @@ import { formatMs, hostOf } from "../../lib/format";
 import { INTERVALS, isHttp, MONITOR_TYPES, PHASES, type MonitorSettings, type TestResult } from "../../lib/monitor";
 import { useOrgPath, useOrgSlug } from "../../lib/org";
 import type { MonitorType, Overview } from "../../lib/types";
-import { useApi, useOverview } from "../../lib/use-data";
+import { useApi, useOverview, useRefreshLists } from "../../lib/use-data";
+import EmptyState from "../app/EmptyState";
 import Page from "../app/Page";
 import { StatusDot } from "../uptime/Status";
 import { BusyLabel, Field } from "../ui/controls";
@@ -35,7 +35,9 @@ export function NewMonitor({ projectId }: { projectId?: string }) {
       {!data ? (
         <Waiting error={error?.message} />
       ) : teams.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Your role does not allow adding monitors. A lead of your team can change it.</p>
+        <EmptyState inColumn drawing="monitors" title="You cannot add monitors">
+          Your role only lets you look. A lead of your team can change it.
+        </EmptyState>
       ) : (
         <Form overview={data} projectId={data.projects.some((project) => project.id === projectId) ? projectId : undefined} />
       )}
@@ -68,7 +70,13 @@ function Shell({ title, back = "", backLabel = "", children }: { title: string; 
 }
 
 function Waiting({ error }: { error?: string }) {
-  if (error) return <p className="text-sm text-muted-foreground">{error}</p>;
+  if (error) {
+    return (
+      <EmptyState inColumn drawing="missing" title="This could not be loaded">
+        {error}
+      </EmptyState>
+    );
+  }
   return (
     <div className="animate-pulse space-y-4">
       <div className="h-56 rounded-2xl bg-foreground/[0.05]" />
@@ -90,7 +98,7 @@ function Form({ overview, settings, projectId }: { overview: Overview; settings?
   const router = useRouter();
   const path = useOrgPath();
   const org = useOrgSlug();
-  const { mutate } = useSWRConfig();
+  const refreshLists = useRefreshLists();
   const teams = overview.teams.filter((team) => team.canOperate);
   const projects = overview.projects.filter((entry) => teams.some((team) => team.id === entry.teamId));
 
@@ -182,7 +190,7 @@ function Form({ overview, settings, projectId }: { overview: Overview; settings?
         ? await send<{ id: string }>("PATCH", `/website/${settings.id}`, project !== NEW && project !== settings.projectId ? { ...all, projectId: project } : all)
         : await send<{ id: string }>("POST", "/website", project === NEW ? { ...all, projectName: projectName.trim(), teamId: team } : { ...all, projectId: project });
       toast.success(settings ? "Monitor saved" : "Monitor added. Its first check runs in a few seconds.");
-      void mutate((key) => Array.isArray(key) && typeof key[0] === "string" && key[0].startsWith("/website") && !key[0].endsWith("/settings"));
+      void refreshLists();
       router.push(path(`/m/${saved.id}`));
     } catch (error) {
       fail(error);

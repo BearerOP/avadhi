@@ -17,6 +17,11 @@ export class ApiError extends Error {
   }
 }
 
+/** Sent on the window when the API says that nobody is signed in any more. */
+export const SIGNED_OUT = "avadhi:signed-out";
+// Its words for a session it could not look up, which says nothing about it.
+const COULD_NOT_LOOK = "Session validation failed";
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
@@ -35,6 +40,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = await response.json().catch(() => null);
 
   if (!response.ok) {
+    if (response.status === 401 && body?.message !== COULD_NOT_LOOK) window.dispatchEvent(new Event(SIGNED_OUT));
     const fallback =
       response.status === 401
         ? "Your session has ended. Sign in again."
