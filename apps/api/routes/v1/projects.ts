@@ -6,6 +6,7 @@ import { invalidate } from "../../utils/cache";
 import { HttpError, handle, valid } from "../../utils/http";
 import { cleanName, readPaused } from "../../utils/validate";
 import { closeQuietly } from "../../utils/escalation";
+import { afresh } from "../../utils/monitor";
 import { audit } from "../../utils/orgs";
 import { DEFAULT_POLICY, alertContext, describeLevels, readPolicy, savePolicy, savedPolicy } from "../../utils/policy";
 import { choicesOf, readTeam } from "./teams";
@@ -51,8 +52,11 @@ projectsRouter.put(
   handle(async (req) => {
     const { project, team } = await projectFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
     const paused = readPaused(req.body);
-    await prismaClient.project.updateMany({ where: { id: project.id, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? new Date() : null } });
-    await closeQuietly({ project_id: project.id });
+    const { count } = await prismaClient.project.updateMany({ where: { id: project.id, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? new Date() : null } });
+    // Even when it was paused already: the closing may have failed that time.
+    if (paused) await closeQuietly({ project_id: project.id });
+    // Resuming what runs must not touch its outage.
+    if (count > 0 && !paused) await prismaClient.website.updateMany({ where: { project_id: project.id, pausedAt: null }, data: { ...afresh(), queuedAt: null } });
     invalidate(team.orgId);
   })
 );

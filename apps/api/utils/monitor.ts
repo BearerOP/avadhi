@@ -23,6 +23,9 @@ export interface Schedule {
   successesToClose: number;
 }
 
+/** Nothing counts from before, and the next check is due now. */
+export const afresh = () => ({ failStreak: 0, passStreak: 0, failingSince: null, nextCheckAt: new Date() });
+
 const isHttp = (type: MonitorType) => type !== "TCP" && type !== "DNS";
 
 function refuse(message: string, field: string): never {

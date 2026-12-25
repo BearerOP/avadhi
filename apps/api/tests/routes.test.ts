@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { call, cleanUp, db, mails, person, type Person } from "./setup";
+import { call, cleanUp, db, mails, person, RUN, type Person } from "./setup";
 
 const p = {} as Record<"owner" | "admin" | "lead" | "responder" | "viewer" | "otherTeam" | "outsider" | "guest", Person>;
 let org = "";
@@ -264,4 +264,206 @@ describe("an organization as a whole", () => {
     expect((await call(p.viewer, "GET", `/org/${org}/usage`)).data.monitors).toMatchObject({ limit: 50 });
     expect((await call(p.outsider, "GET", `/org/${org}/usage`)).status).toBe(404);
   });
+});
+
+describe("authority that ends", () => {
+  let count = 0;
+  /** An organization of its own: a boss, and people with the roles asked for. */
+  async function make(roles: Record<string, { org?: "OWNER" | "ADMIN"; team?: "LEAD" | "RESPONDER" | "VIEWER" }>) {
+    const prefix = `a${++count}`;
+    const boss = await person(`${prefix}boss`);
+    const slug: string = (await call(boss, "POST", "/org", { name: `Authority ${prefix}` })).data.slug;
+    const { id: orgId, teams } = await db.organization.findUniqueOrThrow({ where: { slug }, include: { teams: true } });
+    const team = teams[0]!.id;
+    const who: Record<string, Person> = { boss };
+    for (const [name, role] of Object.entries(roles)) {
+      who[name] = await person(`${prefix}${name}`);
+      await db.orgMember.create({ data: { org_id: orgId, user_id: who[name].id, role: role.org ?? "MEMBER" } });
+      if (role.team) await db.teamMember.create({ data: { team_id: team, user_id: who[name].id, role: role.team } });
+    }
+    let guests = 0;
+    const invite = async (from: string, body: object) => {
+      const guest = await person(`${prefix}guest${++guests}`);
+      const sent = await call(who[from]!, "POST", `/org/${slug}/invitations`, { email: guest.email, ...body });
+      expect(sent.status).toBe(201);
+      return { guest, id: sent.data.id as string, token: linkIn(lastMail(guest.email)!.text) };
+    };
+    const open = async () => (await db.invitation.findMany({ where: { org_id: orgId }, orderBy: { createdAt: "asc" } })).map((invitation) => invitation.id);
+    return { who, slug, orgId, team, invite, open };
+  }
+
+  test("invitations go with whoever sent them, and only those", async () => {
+    const { who, slug, orgId, team, invite, open } = await make({ mallory: { org: "ADMIN" }, leaver: { org: "ADMIN" } });
+    const back = await invite("mallory", { orgRole: "ADMIN" });
+    const plain = await invite("mallory", { teamId: team });
+    const left = await invite("leaver", { teamId: team });
+    const kept = await invite("boss", { orgRole: "ADMIN" });
+    expect((await call(who.boss!, "DELETE", `/org/${slug}/members/${who.mallory!.id}`)).status).toBe(200);
+    expect((await call(back.guest, "POST", `/invite/${back.token}/accept`)).status).toBe(404);
+    expect(await open()).toEqual([left.id, kept.id]);
+    expect((await call(who.leaver!, "DELETE", `/org/${slug}/members/${who.leaver!.id}`)).status).toBe(200);
+    expect(await open()).toEqual([kept.id]);
+    const revoked = await db.auditEntry.findMany({ where: { org_id: orgId, action: "invitation.revoked" }, select: { target: true } });
+    expect(revoked.map((entry) => entry.target).sort()).toEqual([back.guest.email, plain.guest.email, left.guest.email].sort());
+  });
+
+  test("a demotion takes back only what it no longer covers", async () => {
+    const { who, slug, team, invite, open } = await make({ second: { org: "OWNER", team: "LEAD" } });
+    const owner = await invite("second", { orgRole: "OWNER" });
+    const admin = await invite("second", { orgRole: "ADMIN" });
+    const loose = await invite("second", {});
+    const inTeam = await invite("second", { teamId: team, teamRole: "LEAD" });
+    const role = (next: string) => call(who.boss!, "PATCH", `/org/${slug}/members/${who.second!.id}`, { role: next });
+    expect(await open()).toEqual([owner.id, admin.id, loose.id, inTeam.id]);
+    expect((await role("ADMIN")).status).toBe(200);
+    expect(await open()).toEqual([admin.id, loose.id, inTeam.id]);
+    expect((await role("MEMBER")).status).toBe(200);
+    expect(await open()).toEqual([inTeam.id]);
+    // Still a lead, until they are not.
+    expect((await call(who.boss!, "PUT", `/org/${slug}/teams/${team}/members/${who.second!.id}`, { role: "RESPONDER" })).status).toBe(200);
+    expect(await open()).toEqual([]);
+  });
+
+  test("a lead who leaves the team takes their invitations along", async () => {
+    const { who, slug, team, invite, open } = await make({ lead: { team: "LEAD" } });
+    await invite("lead", { teamId: team, teamRole: "LEAD" });
+    expect((await call(who.lead!, "DELETE", `/org/${slug}/teams/${team}/members/${who.lead!.id}`)).status).toBe(200);
+    expect(await open()).toEqual([]);
+  });
+
+  test("accepting asks again whether the sender may still invite", async () => {
+    const { who, orgId, team, invite } = await make({ admin: { org: "ADMIN" } });
+    const [wide, plain, orphanAdmin, orphan] = [await invite("admin", { orgRole: "ADMIN" }), await invite("boss", { teamId: team }), await invite("boss", { orgRole: "ADMIN" }), await invite("boss", { teamId: team })];
+    // Straight in the database, past the routes that withdraw them.
+    await db.orgMember.update({ where: { org_id_user_id: { org_id: orgId, user_id: who.admin!.id } }, data: { role: "MEMBER" } });
+    await db.invitation.updateMany({ where: { id: { in: [orphanAdmin.id, orphan.id] } }, data: { invited_by: null } });
+    const accept = async ({ guest, token }: typeof wide) => (await call(guest, "POST", `/invite/${token}/accept`)).status;
+    expect([await accept(wide), await accept(plain), await accept(orphanAdmin), await accept(orphan)]).toEqual([410, 200, 410, 200]);
+    expect(await db.orgMember.count({ where: { user_id: { in: [wide.guest.id, orphanAdmin.guest.id] } } })).toBe(0);
+  });
+
+  test("only who could send an invitation may renew or withdraw it", async () => {
+    const { who, slug, team, invite, open } = await make({ admin: { org: "ADMIN" }, lead: { team: "LEAD" } });
+    const owner = await invite("boss", { orgRole: "OWNER", teamId: team });
+    const admin = await invite("boss", { orgRole: "ADMIN", teamId: team });
+    const member = await invite("boss", { teamId: team });
+    await db.invitation.updateMany({ where: { id: { in: await open() } }, data: { sentAt: new Date(0), expiresAt: new Date(0) } });
+
+    const mine = async (from: string) => Object.fromEntries((await call(who[from]!, "GET", `/org/${slug}/people`)).data.invitations.map((entry: any) => [entry.id, entry.canManage]));
+    expect(await mine("boss")).toEqual({ [owner.id]: true, [admin.id]: true, [member.id]: true });
+    expect(await mine("admin")).toEqual({ [owner.id]: false, [admin.id]: true, [member.id]: true });
+    expect(await mine("lead")).toEqual({ [owner.id]: false, [admin.id]: false, [member.id]: true });
+
+    const path = (id: string) => `/org/${slug}/invitations/${id}`;
+    for (const [from, id] of [["lead", admin.id], ["lead", owner.id], ["admin", owner.id]] as const) {
+      expect((await call(who[from]!, "POST", `${path(id)}/resend`)).status).toBe(403);
+      expect((await call(who[from]!, "DELETE", path(id))).status).toBe(403);
+    }
+    expect((await call(who.lead!, "POST", `${path(member.id)}/resend`)).status).toBe(200);
+    // It is the lead's now, and goes when they do.
+    expect((await db.invitation.findUniqueOrThrow({ where: { id: member.id } })).invited_by).toBe(who.lead!.id);
+    expect((await call(who.admin!, "DELETE", path(admin.id))).status).toBe(200);
+    await call(who.boss!, "DELETE", `/org/${slug}/members/${who.lead!.id}`);
+    expect(await open()).toEqual([owner.id]);
+  });
+
+  test("who no longer sees a team leaves its levels and its projects' levels", async () => {
+    const { who, slug, orgId, team } = await make({ bob: { team: "RESPONDER" }, wide: { org: "ADMIN" } });
+    const other = (await call(who.boss!, "POST", `/org/${slug}/teams`, { name: "Other" })).data.id as string;
+    await db.teamMember.create({ data: { team_id: other, user_id: who.bob!.id } });
+    const projects = await Promise.all(["Own", "Mixed"].map((name) => db.project.create({ data: { name, team_id: team } })));
+    const [bob, wide, boss] = [who.bob!.id, who.wide!.id, who.boss!.id];
+    const set = async (path: string, steps: object[]) => expect((await call(who.boss!, "PUT", path, { steps })).status).toBe(200);
+    await set(`/team/${team}/alerts`, [{ users: [bob] }, { afterMinutes: 5, users: [bob, wide] }, { afterMinutes: 9, users: [boss] }]);
+    await set(`/project/${projects[0]!.id}/escalation`, [{ users: [bob] }]);
+    await set(`/project/${projects[1]!.id}/escalation`, [{ users: [wide] }, { afterMinutes: 5, emails: ["x@example.test"], users: [bob] }]);
+    await set(`/team/${other}/alerts`, [{ users: [bob] }]);
+    const levels = async (owner: object) => (await db.escalationStep.findMany({ where: owner, orderBy: { position: "asc" } })).map((step) => [step.position, step.afterMinutes, step.users]);
+
+    expect((await call(who.boss!, "DELETE", `/org/${slug}/teams/${team}/members/${bob}`)).status).toBe(200);
+    expect(await levels({ team_id: team })).toEqual([[1, 0, [wide]], [2, 9, [boss]]]);
+    expect(await levels({ project_id: projects[0]!.id })).toEqual([]);
+    expect(await levels({ project_id: projects[1]!.id })).toEqual([[1, 0, [wide]], [2, 5, []]]);
+    // They are still in the other team.
+    expect(await levels({ team_id: other })).toEqual([[1, 0, [bob]]]);
+
+    // An admin outside the team sees it, until they are no admin.
+    expect((await call(who.boss!, "GET", `/team/${team}/alerts`)).data.people.map((entry: any) => entry.id)).toContain(wide);
+    expect((await call(who.boss!, "PATCH", `/org/${slug}/members/${wide}`, { role: "MEMBER" })).status).toBe(200);
+    expect(await levels({ team_id: team })).toEqual([[1, 0, [boss]]]);
+    expect(await levels({ project_id: projects[1]!.id })).toEqual([[1, 0, []]]);
+    expect((await call(who.boss!, "GET", `/team/${team}/alerts`)).data.people.map((entry: any) => entry.id)).toEqual([boss]);
+    expect(await db.escalationStep.count({ where: { OR: [{ team: { org_id: orgId } }, { project: { team: { org_id: orgId } } }], users: { has: wide } } })).toBe(0);
+  });
+});
+
+describe("pausing and resuming", () => {
+  const down = { failStreak: 3, failingSince: new Date("2026-01-01T00:00:00Z"), nextCheckAt: new Date("2099-01-01T00:00:00Z") };
+  const make = async (name: string) => {
+    const { id, project_id } = (await call(p.owner, "POST", "/website", { name, url: "https://example.com", teamId: general })).data;
+    await db.website.update({ where: { id }, data: down });
+    await db.incident.create({ data: { website_id: id, ackToken: `${name}-${RUN}`, acknowledgedAt: new Date() } });
+    return { id, project_id } as { id: string; project_id: string };
+  };
+  const openOf = (id: string) => db.incident.count({ where: { website_id: id, resolvedAt: null } });
+  const row = (id: string) => db.website.findUniqueOrThrow({ where: { id } });
+
+  test("resuming what runs leaves its outage alone, and what was paused starts afresh", async () => {
+    const [running, resting] = [await make("Running"), await make("Resting")];
+    expect((await call(p.responder, "PUT", `/website/${resting.id}/paused`, { paused: true })).status).toBe(200);
+    expect(await openOf(resting.id)).toBe(0);
+    // A check that ended after the pause, and one that never ran.
+    await db.website.update({ where: { id: resting.id }, data: { ...down, queuedAt: new Date() } });
+
+    expect((await call(p.responder, "POST", "/website/bulk", { ids: [running.id, resting.id], action: "resume" })).data).toEqual({ changed: 1, held: 0 });
+    await call(p.responder, "PUT", `/website/${running.id}/paused`, { paused: false });
+    await call(p.responder, "PUT", `/project/${running.project_id}/paused`, { paused: false });
+    expect(await openOf(running.id)).toBe(1);
+    expect(await row(running.id)).toMatchObject({ ...down, pausedAt: null });
+    const fresh = await row(resting.id);
+    expect(fresh).toMatchObject({ pausedAt: null, failStreak: 0, failingSince: null, queuedAt: null });
+    expect(fresh.nextCheckAt.getTime()).toBeLessThanOrEqual(Date.now());
+
+    expect((await call(p.responder, "POST", "/website/bulk", { ids: [running.id, resting.id], action: "pause" })).data).toEqual({ changed: 2, held: 0 });
+    expect(await openOf(running.id)).toBe(0);
+  });
+
+  test("pausing once more closes what a pause that failed left open", async () => {
+    const { id, project_id } = await make("Halfway");
+    const press = [["PUT", `/website/${id}/paused`, { paused: true }], ["POST", "/website/bulk", { ids: [id], action: "pause" }], ["PUT", `/project/${project_id}/paused`, { paused: true }]] as const;
+    await db.website.update({ where: { id }, data: { pausedAt: new Date() } });
+    await db.project.update({ where: { id: project_id }, data: { pausedAt: new Date() } });
+    for (const [method, path, body] of press) {
+      await db.incident.updateMany({ where: { website_id: id }, data: { resolvedAt: null } });
+      expect((await call(p.responder, method, path, body)).status).toBe(200);
+      expect(await openOf(id)).toBe(0);
+    }
+  });
+
+  test("a project resumes its own, and not a monitor paused by itself", async () => {
+    const [a, b] = [await make("Together A"), await make("Together B")];
+    await call(p.owner, "PATCH", `/website/${b.id}`, { projectId: a.project_id });
+    const project = (paused: boolean) => call(p.responder, "PUT", `/project/${a.project_id}/paused`, { paused });
+    await call(p.responder, "PUT", `/website/${b.id}/paused`, { paused: true });
+    expect(await openOf(a.id)).toBe(1);
+    expect((await project(true)).status).toBe(200);
+    expect(await openOf(a.id)).toBe(0);
+    await db.website.updateMany({ where: { id: { in: [a.id, b.id] } }, data: down });
+    expect((await project(false)).status).toBe(200);
+    expect(await row(a.id)).toMatchObject({ failStreak: 0, failingSince: null });
+    expect((await row(b.id)).pausedAt).not.toBeNull();
+  });
+});
+
+test("a new address starts the certificate warnings over, other changes do not", async () => {
+  const { id } = (await call(p.owner, "POST", "/website", { name: "Cert", url: "https://example.com", teamId: general })).data;
+  const old = { certExpiresAt: new Date(), certWarned: 1 };
+  const change = async (body: object) => {
+    await db.website.update({ where: { id }, data: old });
+    expect((await call(p.owner, "PATCH", `/website/${id}`, body)).status).toBe(200);
+    return db.website.findUniqueOrThrow({ where: { id } });
+  };
+  expect(await change({ url: "https://example.com", intervalSeconds: 60 })).toMatchObject(old);
+  expect(await change({ url: "https://example.org" })).toMatchObject({ certExpiresAt: null, certWarned: null });
+  expect(await change({ type: "TCP", url: "example.org", port: 443 })).toMatchObject({ certExpiresAt: null, certWarned: null });
 });

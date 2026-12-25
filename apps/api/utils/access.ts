@@ -1,4 +1,4 @@
-import { prismaClient } from "store/client";
+import { prismaClient, type Prisma } from "store/client";
 import { HttpError } from "./http";
 
 // Who may do what. Every route asks here; no other file compares roles.
@@ -94,13 +94,20 @@ export class Access {
     return this.teams.filter((team) => team.orgId === orgId && this.can(team.id, action));
   }
 
+  /** Whether this person may give out this place: an owner's by owners, one in a team by its leads, the rest by admins. */
+  mayInvite(orgId: string, place: { orgRole: OrgRole; team_id: string | null }): boolean {
+    const role = this.orgs.find((org) => org.id === orgId)?.role ?? null;
+    if (place.orgRole === "OWNER") return orgAllows(role, "org.own");
+    return orgAllows(role, "org.manage") || (place.orgRole === "MEMBER" && this.can(place.team_id, "team.manage"));
+  }
+
   teamIds(action: TeamAction = "team.view"): string[] {
     return this.teams.filter((team) => this.can(team.id, action)).map((team) => team.id);
   }
 }
 
-export async function accessOf(userId: string): Promise<Access> {
-  const memberships = await prismaClient.orgMember.findMany({
+export async function accessOf(userId: string, db: Prisma.TransactionClient = prismaClient): Promise<Access> {
+  const memberships = await db.orgMember.findMany({
     where: { user_id: userId },
     orderBy: { createdAt: "asc" },
     include: {

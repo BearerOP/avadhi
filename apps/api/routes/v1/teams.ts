@@ -8,7 +8,7 @@ import { webOrigin } from "../../utils/alert-messages";
 import { CHANNEL_KINDS, newSigningKey, postTo, readAddress, sealChannel } from "../../utils/channels";
 import { HttpError, handle, valid } from "../../utils/http";
 import { audit } from "../../utils/orgs";
-import { DEFAULT_POLICY, describeLevels, dropTarget, readPolicy, savePolicy, savedPolicy, teamContext, type TeamContext } from "../../utils/policy";
+import { DEFAULT_POLICY, canSee, describeLevels, dropTarget, readPolicy, savePolicy, savedPolicy, teamContext, type TeamContext } from "../../utils/policy";
 import { cleanName } from "../../utils/validate";
 
 // How a team is alerted: its levels and its channels.
@@ -24,10 +24,7 @@ export const readTeam = (id: string) => prismaClient.team.findUniqueOrThrow({ wh
 export const choicesOf = (team: TeamContext) => {
   const inTeam = new Map(team.members.map((member) => [member.user.id, member.role]));
   return {
-    people: team.organization.members
-      // An admin outside the team can see it, so can be told about it.
-      .filter((member) => inTeam.has(member.user.id) || member.role !== "MEMBER")
-      .map(({ user }) => ({ id: user.id, name: user.name || user.email, email: user.email, role: inTeam.get(user.id) ?? null })),
+    people: canSee(team).map(({ user }) => ({ id: user.id, name: user.name || user.email, email: user.email, role: inTeam.get(user.id) ?? null })),
     channels: team.channels,
   };
 };

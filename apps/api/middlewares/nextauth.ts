@@ -37,7 +37,8 @@ export const nextAuthSessionAuth: RequestHandler = async (req, res, next) => {
         next();
     } catch (error) {
         console.error("NextAuth session validation error:", error);
-        res.status(401).json({ message: "Session validation failed" });
+        // The database could not be read, which says nothing about the session.
+        res.status(503).json({ message: "Session validation failed" });
     }
 };
 

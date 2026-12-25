@@ -7,7 +7,7 @@ import { webOrigin } from "../../utils/alert-messages";
 import { HttpError, handle, valid } from "../../utils/http";
 import { mailHtml, mailText, type MailContent } from "../../utils/mail-layout";
 import { sendMail } from "../../utils/notifier";
-import { audit, createOrganization, hashToken, newToken } from "../../utils/orgs";
+import { audit, createOrganization, hashToken, lockOrg, newToken, settle } from "../../utils/orgs";
 import { ADDRESS, dropTarget } from "../../utils/policy";
 import { exportOrganization } from "../../utils/export";
 import { MAX_MEMBERS, MAX_PAGES, MAX_SERVICES, MAX_TEAMS } from "../../utils/limits";
@@ -178,6 +178,8 @@ orgsRouter.get(
         invitedBy: invitation.inviter?.name ?? invitation.inviter?.email ?? null,
         sentAt: invitation.sentAt.toISOString(),
         expiresAt: invitation.expiresAt.toISOString(),
+        // A lead sees an admin's invitation to their team, but it is not theirs to handle.
+        canManage: access.mayInvite(org.id, invitation),
       })),
     };
   })
@@ -189,7 +191,7 @@ orgsRouter.get(
  */
 async function changeMember(org: OrgAccess, targetId: string, next: OrgRole | null) {
   return prismaClient.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${org.id} FOR UPDATE`;
+    await lockOrg(tx, org.id);
     const target = await tx.orgMember.findUnique({
       where: { org_id_user_id: { org_id: org.id, user_id: targetId } },
       include: { user: { select: { name: true, email: true } } },
@@ -208,8 +210,13 @@ async function changeMember(org: OrgAccess, targetId: string, next: OrgRole | nu
       await tx.teamMember.deleteMany({ where: { user_id: targetId, team: { org_id: org.id } } });
       await tx.orgMember.delete({ where: { org_id_user_id: { org_id: org.id, user_id: targetId } } });
     }
-    return target.user;
+    return { ...target.user, withdrawn: await settle(tx, org.id, targetId) };
   });
+}
+
+/** Invitations that went with their sender's right to send them. */
+async function auditWithdrawn(orgId: string, actor: Parameters<typeof audit>[1], emails: string[]) {
+  for (const email of emails) await audit(orgId, actor, "invitation.revoked", email);
 }
 
 orgsRouter.patch(
@@ -219,6 +226,7 @@ orgsRouter.patch(
     const role = pick(req.body?.role, ORG_ROLES, "role");
     const user = await changeMember(org, req.params.userId as string, role);
     await audit(org.id, req.user, "member.role", `${user.name || user.email} is now ${ORG_ROLE_NAME[role]}`);
+    await auditWithdrawn(org.id, req.user, user.withdrawn);
   })
 );
 
@@ -231,6 +239,7 @@ orgsRouter.delete(
     const user = await changeMember(leaving ? { ...org, role: org.role } : org, req.params.userId as string, null);
     await dropTarget(org.id, { email: user.email, userId: req.params.userId as string });
     await audit(org.id, req.user, leaving ? "member.left" : "member.removed", user.name || user.email);
+    await auditWithdrawn(org.id, req.user, user.withdrawn);
   })
 );
 
@@ -275,7 +284,7 @@ orgsRouter.delete(
     const team = access.team(req.params.teamId as string, "team.view");
     if (team.orgId !== org.id) throw new HttpError(404, "Team not found");
     await prismaClient.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${org.id} FOR UPDATE`;
+      await lockOrg(tx, org.id);
       const [teams, projects, pages] = await Promise.all([
         tx.team.count({ where: { org_id: org.id } }),
         tx.project.count({ where: { team_id: team.id } }),
@@ -301,17 +310,22 @@ orgsRouter.put(
     if (team.orgId !== org.id) throw new HttpError(404, "Team not found");
     const role = pick(req.body?.role, TEAM_ROLES, "role");
     const userId = req.params.userId as string;
-    const member = await prismaClient.orgMember.findUnique({
-      where: { org_id_user_id: { org_id: org.id, user_id: userId } },
-      select: { user: { select: { name: true, email: true } } },
+    const { user, withdrawn } = await prismaClient.$transaction(async (tx) => {
+      await lockOrg(tx, org.id);
+      const member = await tx.orgMember.findUnique({
+        where: { org_id_user_id: { org_id: org.id, user_id: userId } },
+        select: { user: { select: { name: true, email: true } } },
+      });
+      if (!member) throw new HttpError(404, "That person is not in this organization");
+      await tx.teamMember.upsert({
+        where: { team_id_user_id: { team_id: team.id, user_id: userId } },
+        update: { role },
+        create: { team_id: team.id, user_id: userId, role },
+      });
+      return { user: member.user, withdrawn: await settle(tx, org.id, userId) };
     });
-    if (!member) throw new HttpError(404, "That person is not in this organization");
-    await prismaClient.teamMember.upsert({
-      where: { team_id_user_id: { team_id: team.id, user_id: userId } },
-      update: { role },
-      create: { team_id: team.id, user_id: userId, role },
-    });
-    await audit(org.id, req.user, "team.member", `${member.user.name || member.user.email} is ${TEAM_ROLE_NAME[role]} in ${team.name}`);
+    await audit(org.id, req.user, "team.member", `${user.name || user.email} is ${TEAM_ROLE_NAME[role]} in ${team.name}`);
+    await auditWithdrawn(org.id, req.user, withdrawn);
   })
 );
 
@@ -323,10 +337,16 @@ orgsRouter.delete(
     const team = access.team(req.params.teamId as string, leaving ? "team.view" : "team.manage");
     const org = access.org(req.params.org);
     if (team.orgId !== org.id) throw new HttpError(404, "Team not found");
-    const { count } = await prismaClient.teamMember.deleteMany({ where: { team_id: team.id, user_id: req.params.userId as string } });
-    if (count === 0) throw new HttpError(404, "That person is not in this team");
-    const user = await prismaClient.user.findUnique({ where: { id: req.params.userId as string }, select: { name: true, email: true } });
+    const userId = req.params.userId as string;
+    const withdrawn = await prismaClient.$transaction(async (tx) => {
+      await lockOrg(tx, org.id);
+      const { count } = await tx.teamMember.deleteMany({ where: { team_id: team.id, user_id: userId } });
+      if (count === 0) throw new HttpError(404, "That person is not in this team");
+      return settle(tx, org.id, userId);
+    });
+    const user = await prismaClient.user.findUnique({ where: { id: userId }, select: { name: true, email: true } });
     await audit(org.id, req.user, "team.member-removed", `${user?.name || user?.email || "Someone"} from ${team.name}`);
+    await auditWithdrawn(org.id, req.user, withdrawn);
   })
 );
 
@@ -404,7 +424,7 @@ orgsRouter.post(
   }, 201)
 );
 
-/** An open invitation this person may resend or revoke. */
+/** An open invitation this person may resend or revoke: one they could have sent themselves. */
 async function invitationFor(req: Parameters<Parameters<typeof handle>[0]>[0]) {
   const access = await accessOf(req.userId!);
   const org = access.org(req.params.org);
@@ -412,12 +432,14 @@ async function invitationFor(req: Parameters<Parameters<typeof handle>[0]>[0]) {
     where: { id: req.params.id as string, org_id: org.id },
     include: { team: { select: { name: true } } },
   });
-  const allowed = invitation && (orgAllows(org.role, "org.manage") || access.can(invitation.team_id, "team.manage"));
-  if (!allowed) throw new HttpError(404, "Invitation not found");
+  const seen = invitation && (orgAllows(org.role, "org.manage") || access.can(invitation.team_id, "team.manage"));
+  if (!seen) throw new HttpError(404, "Invitation not found");
+  if (!access.mayInvite(org.id, invitation)) throw new HttpError(403, invitation.orgRole === "OWNER" ? "Only an owner can do this" : "Only an admin can do this");
   return { org, invitation };
 }
 
-// A new link each time; the one sent before stops working.
+// A new link each time; the one sent before stops working. It now stands on
+// the authority of whoever sent it again.
 orgsRouter.post(
   "/:org/invitations/:id/resend",
   handle(async (req) => {
@@ -427,7 +449,7 @@ orgsRouter.post(
     const token = newToken();
     await prismaClient.invitation.update({
       where: { id: invitation.id },
-      data: { tokenHash: hashToken(token), sentAt: new Date(), expiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000) },
+      data: { tokenHash: hashToken(token), invited_by: req.userId!, sentAt: new Date(), expiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000) },
     });
     await audit(org.id, req.user, "invitation.resent", invitation.email);
     const sent = await mailInvitation(org.id, {

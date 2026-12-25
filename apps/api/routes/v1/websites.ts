@@ -7,12 +7,12 @@ import { nextAuthSessionAuth } from "../../middlewares/nextauth";
 import { accessOf, projectFor, websiteFor } from "../../utils/access";
 import { cached, invalidate } from "../../utils/cache";
 import { HttpError, handle, valid } from "../../utils/http";
-import { readMonitor, toForm, toRow } from "../../utils/monitor";
+import { afresh, readMonitor, toForm, toRow } from "../../utils/monitor";
 import { MAX_SERVICES } from "../../utils/limits";
 import { cleanName, readPaused } from "../../utils/validate";
 import { readSiteMeta } from "../../utils/site-meta";
 import { closeQuietly, startTest } from "../../utils/escalation";
-import { alertContext, describeLevels, policyFor } from "../../utils/policy";
+import { alertContext, describeLevels, policyFor, policyOf } from "../../utils/policy";
 
 const websitesRouter = Router();
 websitesRouter.use(nextAuthSessionAuth);
@@ -148,6 +148,18 @@ const leaveOtherPages = (ids: string[], teamId: string) =>
 const removeIfEmpty = (projectId: string | null) =>
   projectId ? prismaClient.project.deleteMany({ where: { id: projectId, websites: { none: {} } } }) : null;
 
+/** Pauses or resumes those that are not yet so. Returns how many changed; resuming leaves the rest and their outages alone. */
+async function setPaused(ids: string[], paused: boolean) {
+  const { count } = await prismaClient.website.updateMany({
+    where: { id: { in: ids }, pausedAt: paused ? null : { not: null } },
+    // A check that was queued before the pause may never have run.
+    data: paused ? { pausedAt: new Date() } : { pausedAt: null, ...afresh(), queuedAt: null },
+  });
+  // Even those paused already: the closing may have failed that time.
+  if (paused) await closeQuietly({ id: { in: ids } });
+  return count;
+}
+
 // The same change for several monitors: pause, resume, or move to a project
 // (an existing one, or a new one by its name). All of them or none.
 websitesRouter.post(
@@ -170,12 +182,10 @@ websitesRouter.post(
 
     if (body.action === "pause" || body.action === "resume") {
       const paused = body.action === "pause";
-      const now = new Date();
-      await prismaClient.website.updateMany({ where: { id: { in: ids }, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? now : null } });
-      await closeQuietly({ id: { in: ids } });
+      const changed = await setPaused(ids, paused);
       invalidate(orgId);
       // A monitor in a paused project does not run until the project does.
-      return { changed: ids.length, held: paused ? 0 : websites.filter((website) => website.project?.pausedAt).length };
+      return { changed, held: paused ? 0 : websites.filter((website) => website.project?.pausedAt).length };
     }
 
     if (body.action !== "move") throw new HttpError(400, "Choose what to do with them");
@@ -212,8 +222,9 @@ websitesRouter.patch(
       const { spec, schedule } = readMonitor(body, website);
       Object.assign(data, toRow(website.id, spec, schedule));
       // What was counted was counted with the old settings.
-      Object.assign(data, { failStreak: 0, passStreak: 0, failingSince: null, nextCheckAt: new Date() });
-      if (spec.url !== website.url) data.certExpiresAt = null;
+      Object.assign(data, afresh());
+      // Another address has another certificate, not yet warned about.
+      if (spec.url !== website.url) Object.assign(data, { certExpiresAt: null, certWarned: null });
     }
     if (body.projectId !== undefined) {
       const target = await projectFor(access, String(body.projectId), "team.operate");
@@ -252,9 +263,7 @@ websitesRouter.put(
   "/:id/paused",
   handle(async (req) => {
     const { website, team } = await websiteFor(await accessOf(req.userId!), req.params.id as string, "team.operate");
-    const paused = readPaused(req.body);
-    await prismaClient.website.updateMany({ where: { id: website.id, pausedAt: paused ? null : { not: null } }, data: { pausedAt: paused ? new Date() : null } });
-    await closeQuietly({ id: website.id });
+    await setPaused([website.id], readPaused(req.body));
     invalidate(team.orgId);
   })
 );
@@ -305,14 +314,15 @@ websitesRouter.get(
       prismaClient.website.findUniqueOrThrow({ where: { id: website.id }, select: alertContext }),
       prismaClient.incident.findMany({
         where: { website_id: website.id, resolvedAt: null },
-        select: { id: true, test: true, startedAt: true, acknowledgedAt: true, acknowledgedBy: true, level: true, _count: { select: { recipients: true } } },
+        select: { id: true, test: true, startedAt: true, acknowledgedAt: true, acknowledgedBy: true, level: true, policy: true, _count: { select: { recipients: true } } },
       }),
     ]);
-    const policy = policyFor(project);
     const open = running.find((incident) => !incident.test);
+    // An open one climbs the levels it opened with; the next one takes those saved now.
+    const levels = (open ? policyOf(open, project) : policyFor(project)).steps.length;
     return {
-      levels: policy.steps.length,
-      who: describeLevels(policy, project?.team),
+      levels,
+      who: describeLevels(policyFor(project), project?.team),
       test: running.find((incident) => incident.test)?.id ?? null,
       open: open
         ? {
@@ -320,7 +330,7 @@ websitesRouter.get(
             startedAt: open.startedAt.toISOString(),
             acknowledgedAt: open.acknowledgedAt?.toISOString() ?? null,
             acknowledgedBy: open.acknowledgedBy,
-            level: open.level === 0 ? 0 : ((open.level - 1) % policy.steps.length) + 1,
+            level: open.level === 0 ? 0 : ((open.level - 1) % levels) + 1,
             notified: open._count.recipients,
           }
         : null,
