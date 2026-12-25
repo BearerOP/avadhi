@@ -25,9 +25,10 @@ const usualOf = (times: number[]) => {
 /**
  * Joins this period's buckets with those of the period before, which need not
  * fall on the same times. Rows are this period's buckets; where it has a gap,
- * the earlier ones stand in, so their line goes on while this one stops.
+ * the earlier ones stand in, so their line goes on while this one stops. While
+ * paused, the axis goes on to `until`, though there are no checks to show.
  */
-export function rowsOf(series: SeriesPoint[], previous: PreviousPoint[]): Row[] {
+export function rowsOf(series: SeriesPoint[], previous: PreviousPoint[], until?: number): Row[] {
   if (series.length === 0) return [];
   const times = series.map((point) => Date.parse(point.t));
   const early = previous.map((point) => Date.parse(point.t));
@@ -56,6 +57,7 @@ export function rowsOf(series: SeriesPoint[], previous: PreviousPoint[]): Row[] 
     spots.push({ at: time, point: series[i]! });
   });
   if (next < early.length && early[early.length - 1]! - times[times.length - 1]! > reach) addEarlier(Infinity);
+  if (until !== undefined && until - spots[spots.length - 1]!.at >= Math.max(reach / GAP, 1)) spots.push({ at: until, point: null });
 
   // Every earlier bucket belongs to the row nearest to it, so none is passed
   // over where they lie closer together than the rows. Past the ends, only
@@ -110,4 +112,36 @@ export function rowsOf(series: SeriesPoint[], previous: PreviousPoint[]): Row[] 
     const share = (at - early[i]!) / (early[i + 1]! - early[i]!);
     return { previous: a.avgMs + (b.avgMs - a.avgMs) * share, before: share < 0.5 ? a.avgMs : b.avgMs };
   }
+}
+
+/** A stretch without any checks. */
+export interface Break {
+  /** The rows it lies between: the last with checks before it, the first with checks after it. */
+  after: number | null;
+  before: number | null;
+  /** When it began and ended, as near as is known: a row stands for a whole bucket of checks. */
+  from: number;
+  to: number;
+}
+
+/** `lastCheck` is the exact time of the newest check, for a stretch that still lasts. */
+export function breaksOf(rows: Row[], bucketMs: number, lastCheck?: number): Break[] {
+  const breaks: Break[] = [];
+  let after: number | null = null;
+  let empty = false;
+  for (const { date, point } of rows) {
+    const at = date.getTime();
+    if (!point) {
+      empty = true;
+      continue;
+    }
+    if (empty) breaks.push({ after, before: at, from: after === null ? rows[0]!.date.getTime() : Math.min(after + bucketMs, at), to: at });
+    after = at;
+    empty = false;
+  }
+  if (empty && after !== null) {
+    const to = rows[rows.length - 1]!.date.getTime();
+    breaks.push({ after, before: null, from: Math.min(Math.max(after, lastCheck ?? after + bucketMs), to), to });
+  }
+  return breaks;
 }

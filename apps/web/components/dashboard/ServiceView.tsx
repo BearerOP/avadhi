@@ -257,7 +257,7 @@ export default function ServiceView({ id }: { id: string }) {
         title="Response time"
         aside={<Segmented label="Time range" value={range} options={RANGE_OPTIONS} onChange={setRange} />}
       >
-        <ResponseChart series={series} previous={previous} range={data.range} stale={stale} />
+        <ResponseChart series={series} previous={previous} range={data.range} stale={stale} paused={service.paused !== null} lastCheckedAt={service.lastCheckedAt} />
         <dl
           className={`mt-4 flex flex-wrap gap-x-8 gap-y-3 border-t border-border pt-4 transition-opacity duration-200 ${stale ? "opacity-50" : ""}`}
         >

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rowsOf } from "./response-rows";
+import { breaksOf, rowsOf } from "./response-rows";
 
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 11, 25, 10);
@@ -89,6 +89,29 @@ describe("rows of the response chart", () => {
   test("a failed neighbour does not hide the row's own earlier bucket", () => {
     const rows = rowsOf([5, 35, 65, 95, 125, 155].map((m) => now(m)), [then(0), then(30), then(60, null), then(90, 3000), then(120, null), then(150)]);
     expect(rows.map((row) => row.previous)).toEqual([200, 200, null, 3000, null, 200]);
+  });
+
+  test("stretches without checks are found, a failed check is none", () => {
+    const list = [now(0), now(5, null), now(10), now(60), now(65)];
+    const minutes = (rows: ReturnType<typeof rowsOf>, bucket = 5, last?: number) =>
+      breaksOf(rows, bucket * MIN, last === undefined ? undefined : T0 + last * MIN).map(({ from, to, before }) => [(from - T0) / MIN, (to - T0) / MIN, before === null]);
+    expect(minutes(rowsOf(list, []))).toEqual([[15, 60, false]]);
+    expect(minutes(rowsOf(list, Array.from({ length: 14 }, (_, i) => then(i * 5))))).toEqual([[15, 60, false]]);
+    // Paused since the last check, now at minute 120.
+    expect(minutes(rowsOf(list, [], T0 + 120 * MIN), 5, 67)).toEqual([[15, 60, false], [67, 120, true]]);
+    expect(minutes(rowsOf([now(0)], [], T0 + 30 * MIN))).toEqual([[5, 30, true]]);
+    expect(minutes(rowsOf(list, [], T0 + 66 * MIN))).toEqual([[15, 60, false]]);
+  });
+
+  test("a stretch that still lasts begins at the last check, not at its bucket", () => {
+    // Half a day to a bucket; checked until minute 710 of it.
+    const rows = rowsOf([now(-1440), now(-720), now(0)], [], T0 + 1500 * MIN);
+    expect(breaksOf(rows, 720 * MIN, T0 + 710 * MIN)).toEqual([{ after: T0, before: null, from: T0 + 710 * MIN, to: T0 + 1500 * MIN }]);
+  });
+
+  test("a stretch before the first check is found where the axis covers it", () => {
+    const rows = rowsOf([now(60), now(65), now(70)], Array.from({ length: 10 }, (_, i) => then(i * 5)));
+    expect(breaksOf(rows, 5 * MIN)).toEqual([{ after: null, before: T0 + 60 * MIN, from: T0, to: T0 + 60 * MIN }]);
   });
 
   test("times only go forward", () => {

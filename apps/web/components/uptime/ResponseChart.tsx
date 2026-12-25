@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTheme } from "next-themes";
 import { Area, AreaChart } from "@/components/charts/area-chart";
 import { useChartHoverStore, useChartStable, type WritableChartHoverStore } from "@/components/charts/chart-context";
@@ -12,7 +12,7 @@ import { YAxis } from "@/components/charts/y-axis";
 import type { PhaseTimes, PreviousPoint, RangeKey, SeriesPoint } from "../../lib/types";
 import { formatMs } from "../../lib/format";
 import { PHASES } from "../../lib/monitor";
-import { rowsOf, type Row } from "../../lib/response-rows";
+import { breaksOf, rowsOf, type Break, type Row } from "../../lib/response-rows";
 import { Segmented } from "../ui/controls";
 
 export const CHART_HEIGHT = 240;
@@ -47,6 +47,9 @@ const PERIOD: Record<RangeKey, { now: string; before: string }> = {
 };
 
 const DAY_MS = 86_400_000;
+const STEP_MS = 300_000;
+// As the API groups them.
+const BUCKET_MS: Record<RangeKey, number> = { "24h": STEP_MS, "7d": DAY_MS / 24, "30d": DAY_MS / 6, "90d": DAY_MS / 2 };
 const clock = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
 const full = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -58,6 +61,10 @@ interface Props {
   range: RangeKey;
   /** True while a different range is loading: the old chart stays, dimmed. */
   stale?: boolean;
+  /** Not being checked now: the chart goes on to the present, marked as paused. */
+  paused?: boolean;
+  /** The newest check, to the second. */
+  lastCheckedAt?: string | null;
 }
 
 /**
@@ -65,12 +72,12 @@ interface Props {
  * stacked by the phases of the request. Buckets from before phases were
  * recorded show there as one plain total. Failed checks are marked on a strip
  * under the plot, and buckets with no successful check leave a gap instead of
- * a made-up value.
+ * a made-up value. Where nothing was checked at all, a hatched band says so.
  *
  * The look is Bklit UI's "Aurora sweep" (components/charts): light rides the
  * edge as the chart reveals, and wakes again around the pointer.
  */
-export default function ResponseChart({ series, previous, range, stale = false }: Props) {
+export default function ResponseChart({ series, previous, range, stale = false, paused = false, lastCheckedAt }: Props) {
   // Light adds up on dark surfaces; on light ones it paints normally.
   const { resolvedTheme } = useTheme();
   const [view, setView] = useState<View>("total");
@@ -93,14 +100,27 @@ export default function ResponseChart({ series, previous, range, stale = false }
   const canSplit = phases.length > 1;
   const stacked = canSplit && view === "phases";
 
-  const rows = useMemo(() => rowsOf(series, previous ?? []), [series, previous]);
+  // The present is read when data comes, not by the second.
+  const rows = useMemo(
+    () => rowsOf(series, previous ?? [], paused ? Math.floor(Date.now() / STEP_MS) * STEP_MS : undefined),
+    [series, previous, paused]
+  );
+  const bucketMs = BUCKET_MS[range];
+  const breaks = useMemo(() => breaksOf(rows, bucketMs, lastCheckedAt ? Date.parse(lastCheckedAt) : undefined), [rows, bucketMs, lastCheckedAt]);
+  const breakName = (own: Break) => (own.before === null && paused ? "Paused" : "Not checked");
+  const breakAt = (row: Row) => {
+    const at = row.date.getTime();
+    const own = row.point ? undefined : breaks.find(({ after, before }) => (after === null || at > after) && (before === null || at < before));
+    return own && { name: breakName(own), when: whenOf(own, bucketMs) };
+  };
   const compared = !stacked && rows.some((row) => row.previous !== null);
   const anyFailed = series.some((point) => point.down > 0);
   const anyPlain = stacked && rows.some((row) => row.plain !== null);
 
   // Few checks lie minutes apart, and few days repeat their date.
   const span = rows.length > 0 ? rows[rows.length - 1]!.date.getTime() - rows[0]!.date.getTime() : 0;
-  const days = Math.ceil(span / DAY_MS);
+  // A day stays a day when this clock is a little ahead of the server's.
+  const days = range === "24h" ? 1 : Math.ceil(span / DAY_MS);
   const labels = useMemo(() => rows.map((row) => (days <= 1 ? clock : date).format(row.date)), [rows, days]);
 
   const active = useMemo(() => nearest(rows, activeAt), [rows, activeAt]);
@@ -131,7 +151,7 @@ export default function ResponseChart({ series, previous, range, stale = false }
         }}
       >
         {rows.length === 0 ? (
-          <p className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">No checks in this range yet.</p>
+          <p className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">{paused ? "Paused. Nothing was checked in this range." : "No checks in this range yet."}</p>
         ) : (
           <div aria-hidden="true">
             <AreaChart
@@ -144,6 +164,7 @@ export default function ResponseChart({ series, previous, range, stale = false }
               style={{ aspectRatio: "auto", height: CHART_HEIGHT, touchAction: "pan-y" }}
             >
               <Grid horizontal numTicksRows={ROWS} />
+              <Breaks breaks={breaks} nameOf={breakName} />
               {stacked
                 ? phases.map(({ key }) => (
                     <Area key={key} dataKey={key} fill={COLOR[key].fill} fillOpacity={0.8} fadeBottom={0} strokeWidth={1.5} showHighlight={false} connectNulls={false} />
@@ -161,7 +182,7 @@ export default function ResponseChart({ series, previous, range, stale = false }
                 showDatePill={false}
                 showDots={!stacked}
                 dateLabels={labels}
-                content={({ point }) => <Reading row={point as unknown as Row} phases={canSplit ? phases : []} coloured={stacked} before={compared ? PERIOD[range].before : null} />}
+                content={({ point }) => <Reading row={point as unknown as Row} phases={canSplit ? phases : []} coloured={stacked} before={compared ? PERIOD[range].before : null} rest={breakAt(point as unknown as Row)} />}
               />
               <ChartShaderReveal affect={{ grid: true }} blend={resolvedTheme === "dark" ? "plus-lighter" : "normal"} fx={{ coreWhite: 0.35 }} hoverRadius={36} palette="series" />
             </AreaChart>
@@ -169,11 +190,11 @@ export default function ResponseChart({ series, previous, range, stale = false }
         )}
         {/* The arrow keys read the same figures out. */}
         <p className="sr-only" aria-live="polite">
-          {hovered && spoken(hovered, phases, compared ? PERIOD[range].before : null)}
+          {hovered && spoken(hovered, phases, compared ? PERIOD[range].before : null, breakAt(hovered)?.name)}
         </p>
       </div>
 
-      {(canSplit || anyFailed || compared) && (
+      {(canSplit || anyFailed || compared || breaks.length > 0) && (
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
           {canSplit && <Segmented label="Show" value={view} options={VIEWS} onChange={setView} />}
           <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
@@ -209,6 +230,12 @@ export default function ResponseChart({ series, previous, range, stale = false }
                 Failed checks
               </li>
             )}
+            {[...new Set(breaks.map(breakName))].map((name) => (
+              <li key={name} className="flex items-center gap-1.5">
+                <span className="size-2.5 rounded-[2px] text-muted-foreground/60 ring-1 ring-inset ring-current/40" style={{ background: "repeating-linear-gradient(135deg, currentColor 0 1px, transparent 1px 3px)" }} aria-hidden="true" />
+                {name}
+              </li>
+            ))}
           </ul>
         </div>
       )}
@@ -223,7 +250,22 @@ function nearest(rows: Row[], at: number | null) {
 }
 
 /** What the tooltip says about one bucket. */
-function Reading({ row, phases, coloured, before }: { row: Row; phases: { key: PhaseKey; label: string }[]; coloured: boolean; before: string | null }) {
+/** When a stretch without checks was; by the day where a bucket is hours long. */
+function whenOf({ after, before, from, to }: Break, bucketMs: number) {
+  if (before === null) return `Last check ${full.format(from)}`;
+  const exact = bucketMs <= DAY_MS / 24 ? full : date;
+  if (after === null) return `Until ${exact.format(to)}`;
+  const [start, end] = [exact.format(from), exact.format(to)];
+  if (start === end) return start;
+  return `${start} to ${exact === full && date.format(from) === date.format(to) ? clock.format(to) : end}`;
+}
+
+interface Rest {
+  name: string;
+  when: string;
+}
+
+function Reading({ row, phases, coloured, before, rest }: { row: Row; phases: { key: PhaseKey; label: string }[]; coloured: boolean; before: string | null; rest?: Rest }) {
   const { point } = row;
   return (
     <div className="w-52 px-3 py-2">
@@ -240,10 +282,16 @@ function Reading({ row, phases, coloured, before }: { row: Row; phases: { key: P
             </div>
           ))}
         <div className="flex items-center gap-2 border-border not-first:border-t not-first:pt-1">
-          {!coloured && <Line color={NOW} />}
-          <dt className="font-medium text-foreground">{point ? "Total" : "No checks"}</dt>
+          {!coloured && point && <Line color={NOW} />}
+          <dt className="font-medium text-foreground">{point ? "Total" : (rest?.name ?? "No checks")}</dt>
           {point && <dd className="ml-auto font-mono font-medium tabular-nums text-foreground">{point.avgMs === null ? "No response" : formatMs(point.avgMs)}</dd>}
         </div>
+        {rest && (
+          <div className="text-muted-foreground">
+            <dt className="sr-only">When</dt>
+            <dd>{rest.when}</dd>
+          </div>
+        )}
         {before && row.before !== null && (
           <div className="flex items-center gap-2">
             <Line color={BEFORE} />
@@ -267,8 +315,8 @@ function Reading({ row, phases, coloured, before }: { row: Row; phases: { key: P
   );
 }
 
-function spoken({ date: at, point, before }: Row, phases: { key: PhaseKey; label: string }[], period: string | null) {
-  const parts = [point ? (point.avgMs === null ? "no response" : formatMs(point.avgMs)) : "no checks"];
+function spoken({ date: at, point, before }: Row, phases: { key: PhaseKey; label: string }[], period: string | null, rest?: string) {
+  const parts = [point ? (point.avgMs === null ? "no response" : formatMs(point.avgMs)) : (rest ?? "no checks").toLowerCase()];
   if (point?.phases) parts.push(...phases.map(({ key, label }) => `${label} ${formatPhase(point.phases![key])}`));
   if (period && before !== null) parts.push(`${period} ${formatMs(before)}`);
   if (point?.down) parts.push(`${point.down} failed`);
@@ -297,6 +345,40 @@ function LoneBuckets({ stacked, phases }: { stacked: boolean; phases: { key: Pha
           const top = yScale((sum += ms)) ?? 0;
           return <rect key={`${i}${fill}`} x={x - 1.5} y={top} width="3" height={Math.max(0, bottom - top)} fill={fill} />;
         });
+      })}
+    </g>
+  );
+}
+
+/** Where nothing was checked: a hatched band, named where the name fits. */
+function Breaks({ breaks, nameOf }: { breaks: Break[]; nameOf: (own: Break) => string }) {
+  const hatch = useId();
+  const { xScale, innerHeight } = useChartStable();
+  return (
+    <g>
+      <pattern id={hatch} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="7" stroke="var(--muted-foreground)" strokeOpacity="0.28" strokeWidth="1.5" />
+      </pattern>
+      {breaks.map((own) => {
+        // A little off the lines on either side, less where there is little room.
+        const x = (at: number) => xScale(new Date(at)) ?? 0;
+        const start = x(own.after ?? own.from);
+        const end = x(own.to);
+        const inset = Math.min(4, Math.max(0, (end - start - 3) / 2));
+        const right = end - (own.before === null ? 0 : inset);
+        const left = Math.max(0, Math.min(Math.max(own.after === null ? start : start + inset, x(own.from)), right - 3));
+        const width = right - left;
+        return (
+          <g key={own.to}>
+            <rect x={left} y="0" width={width} height={innerHeight} rx={Math.min(6, width / 2)} fill="var(--muted-foreground)" fillOpacity="0.05" />
+            <rect x={left} y="0" width={width} height={innerHeight} rx={Math.min(6, width / 2)} fill={`url(#${hatch})`} />
+            {width >= 92 && (
+              <text x={left + width / 2} y="20" textAnchor="middle" fontSize="12" fill="var(--muted-foreground)" stroke="var(--background)" strokeWidth="5" strokeLinejoin="round" paintOrder="stroke">
+                {nameOf(own)}
+              </text>
+            )}
+          </g>
+        );
       })}
     </g>
   );
