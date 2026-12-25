@@ -1,6 +1,7 @@
 import { runCheck, specOf } from "checker";
+import { Turns } from "checker/turns";
 import { xAckBulk, xReadGroup } from "redis-be/client";
-import { recordCheck } from "store/checks";
+import { beginClaim, LOST_AFTER_MS, recordCheck, releaseClaim, giveBackClaims, type Claim } from "store/checks";
 import { prismaClient } from "store/client";
 
 const WORKER_ID = Bun.env.WORKER_ID!;
@@ -11,9 +12,13 @@ if (!WORKER_ID) throw new Error("WORKER_ID is not set");
 const API_BASE_URL = Bun.env.API_BASE_URL || `http://localhost:${Bun.env.PORT || 8000}`;
 // Shared with the API, which refuses reports that do not carry it.
 const NOTIFY_SECRET = Bun.env.NOTIFY_SECRET || "";
-// How many checks run at once. More would wait on each other for the
-// processor, and that waiting would be measured as the site's.
-const AT_ONCE = Number(Bun.env.CHECKS_AT_ONCE) || 6;
+// How many checks run at once. One that waits for its site takes almost no
+// processor time, so there can be many; no organization gets all of them.
+const AT_ONCE = Number(Bun.env.CHECKS_AT_ONCE) || 20;
+// The start is what takes work (the TLS handshake above all). Started together
+// on a small processor, checks would wait on each other, and that waiting would
+// be measured as the site's.
+const START_GAP_MS = 50;
 // How long to wait before asking Redis again when nothing is queued.
 const IDLE_WAIT_MS = 2_000;
 
@@ -35,7 +40,25 @@ async function report(body: { websiteId: string; event: "down" | "up"; cause?: s
   }
 }
 
-async function check(id: string) {
+const turns = new Turns<Claim>(AT_ONCE);
+let starting = false;
+// Told to stop: nothing new is read or begun.
+let stopping = false;
+let wake = () => {};
+const stopped = new Promise<void>((resolve) => (wake = resolve));
+// The claims of running checks were let go: their results no longer count.
+let over = false;
+/** Settles when every claim that is being renewed has its new time. */
+let beginning: Promise<unknown> = Promise.resolve();
+
+async function check(claim: Claim) {
+  const { id } = claim;
+  const begun = beginClaim(claim);
+  // Without the results: they would hold every one before them.
+  beginning = Promise.allSettled([beginning, begun]).then(() => {});
+  // Let go or queued again while it waited: another one checks it.
+  if (!(await begun) || stopping) return;
+
   const monitor = await prismaClient.website.findUnique({ where: { id }, include: { project: { select: { pausedAt: true } } } });
   // Removed or paused since it was queued.
   if (!monitor || monitor.pausedAt || monitor.project?.pausedAt) return;
@@ -44,45 +67,87 @@ async function check(id: string) {
   const spec = specOf(monitor);
   const at = new Date();
   const result = await runCheck(spec);
+  // Another one may have taken it over, and it would count twice.
+  if (over || Date.now() - claim.queuedAt.getTime() >= LOST_AFTER_MS) return;
   const standing = await recordCheck({ ...result, websiteId: id, regionId: REGION_ID, at });
 
   if (standing?.down) void report({ websiteId: id, event: "down", cause: result.cause, statusCode: result.statusCode, since: standing.failingSince });
   else if (standing?.recovered) void report({ websiteId: id, event: "up" });
 }
 
-const running = new Set<Promise<void>>();
+/** Starts the checks whose turn it is, one after the other. */
+function startNext() {
+  if (starting || stopping) return;
+  const claim = turns.next();
+  if (!claim) return;
+  starting = true;
+  setTimeout(() => {
+    starting = false;
+    startNext();
+  }, START_GAP_MS);
+
+  void check(claim)
+    .catch((error) => console.error(`Checking monitor ${claim.id} failed:`, error))
+    .then(() => releaseClaim(claim))
+    .catch((error) => console.error(`Releasing monitor ${claim.id} failed:`, error))
+    .finally(() => {
+      turns.done(claim);
+      startNext();
+    });
+}
 
 async function main() {
   await prismaClient.region.upsert({ where: { id: REGION_ID }, update: {}, create: { id: REGION_ID, name: REGION_ID } });
 
-  while (true) {
+  while (!stopping) {
     try {
       const messages = (await xReadGroup(REGION_ID, WORKER_ID)) ?? [];
       if (messages.length === 0) {
-        await Bun.sleep(IDLE_WAIT_MS);
+        await Promise.race([Bun.sleep(IDLE_WAIT_MS), stopped]);
         continue;
       }
-      // Taken off the queue at once: a check that is lost is due again soon,
-      // and one that is done twice would count twice.
+      // Taken off the queue at once, and never held back there by a slow site: a
+      // check that is lost is queued again after a few minutes, and one that is
+      // done twice would count twice.
       await xAckBulk(REGION_ID, messages.map(({ id }) => id));
 
-      for (const { message } of messages) {
-        // One slow site holds up one place, not the queue.
-        while (running.size >= AT_ONCE) await Promise.race(running);
-        const job: Promise<void> = check(message.id)
-          .catch((error) => console.error(`Checking monitor ${message.id} failed:`, error))
-          .finally(() => running.delete(job));
-        running.add(job);
-      }
+      for (const { message } of messages) turns.add({ id: message.id, org: message.org, queuedAt: new Date(message.queuedAt) });
+      startNext();
     } catch (error) {
       // Redis or the database was unreachable. Keep going.
       console.error("Worker loop error:", error);
-      await Bun.sleep(5_000);
+      await Promise.race([Bun.sleep(5_000), stopped]);
     }
   }
 }
 
-main().catch((error) => {
+const reading = main().catch((error) => {
   console.error("The worker could not start:", error);
   process.exit(1);
 });
+
+/**
+ * Lets go of what waits at once, so another process can check it. What is
+ * running may finish until `last`, and is let go only then: before that,
+ * another process would check the same site at the same time.
+ */
+export async function stop(last: Promise<unknown> = Promise.resolve()) {
+  stopping = true;
+  wake();
+  // What was just read off the queue still has to arrive. Redis may be away.
+  await Promise.race([reading, Bun.sleep(2_000)]);
+  await giveBackClaims(turns.clear());
+  await last;
+  await beginning;
+  over = true;
+  await giveBackClaims(turns.unfinished());
+}
+
+// Inside server.ts, that file ends the process.
+if (import.meta.main) {
+  process.on("SIGTERM", async () => {
+    setTimeout(() => process.exit(0), 10_000);
+    await stop().catch((error) => console.error("Releasing the last checks failed:", error));
+    process.exit(0);
+  });
+}

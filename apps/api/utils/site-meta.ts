@@ -1,12 +1,12 @@
 // Reads a monitored site's own title, description and share image, so its
 // service page can show what the site looks like.
 //
-// This fetches an address a user typed in, from our server. Every hop is
-// therefore checked before it is requested: http or https only, no private
-// or local hosts (by name and by what the name resolves to), a few redirects
-// at most, a short timeout, and only the first part of an HTML page is read.
+// This fetches an address a user typed in, from our server, so it goes through
+// the checker's own client: http or https only, every hop checked for private
+// or local hosts and connected to at exactly the address that was checked, a
+// few redirects at most, a short timeout, and only the first part of a page.
 
-import { publicAddresses } from "checker/guard";
+import { Clock, request, textOf } from "checker/http";
 
 export interface SiteMeta {
   title: string | null;
@@ -16,8 +16,9 @@ export interface SiteMeta {
 }
 
 const TIMEOUT_MS = 6_000;
-const MAX_BYTES = 400_000;
-const MAX_REDIRECTS = 4;
+const MAX_BYTES = 256 * 1024;
+/** A longer tag or title is not one we want. */
+const MAX_TAG = 4_000;
 const FOUND_TTL_MS = 6 * 60 * 60 * 1000;
 const EMPTY_TTL_MS = 30 * 60 * 1000;
 const MAX_ENTRIES = 500;
@@ -25,58 +26,19 @@ const MAX_ENTRIES = 500;
 const cache = new Map<string, { meta: SiteMeta; expiresAt: number }>();
 const pending = new Map<string, Promise<SiteMeta>>();
 
-async function assertPublic(url: URL) {
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("protocol");
-  if (url.username || url.password) throw new Error("credentials");
-  // A public name can still point at a private address.
-  await publicAddresses(url.hostname);
-}
-
 /** The start of an HTML page, or null when the address does not serve one. */
-async function fetchHtml(start: string): Promise<{ html: string; url: string } | null> {
-  let current = new URL(start);
-  const deadline = AbortSignal.timeout(TIMEOUT_MS);
-
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertPublic(current);
-    const response = await fetch(current, {
-      redirect: "manual",
-      signal: deadline,
-      headers: {
-        Accept: "text/html,application/xhtml+xml",
-        "User-Agent": "AvadhiBot/1.0 (+https://avadhi.bearerop.in)",
-      },
-    });
-
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      await response.body?.cancel();
-      if (!location) return null;
-      current = new URL(location, current);
-      continue;
-    }
-
-    const type = response.headers.get("content-type") ?? "";
-    if (!response.ok || !/text\/html|application\/xhtml/i.test(type) || !response.body) {
-      await response.body?.cancel();
-      return null;
-    }
-
+async function fetchHtml(url: string): Promise<{ html: string; url: string } | null> {
+  if (!/^https?:/i.test(url)) return null;
+  const clock = new Clock(TIMEOUT_MS);
+  try {
+    const headers = [{ name: "Accept", value: "text/html,application/xhtml+xml" }];
+    const answer = await request({ url, method: "GET", headers, followRedirects: true, maxBytes: MAX_BYTES }, clock);
+    if (answer.status < 200 || answer.status > 299 || !/text\/html|application\/xhtml/i.test(answer.headers.get("content-type") ?? "")) return null;
     // The tags wanted are in <head>; the rest of a large page is not read.
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    while (size < MAX_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      size += value.byteLength;
-    }
-    await reader.cancel().catch(() => undefined);
-    return { html: Buffer.concat(chunks).toString("utf8"), url: current.toString() };
+    return { html: await textOf(answer, MAX_BYTES), url: answer.url };
+  } finally {
+    clock.stop();
   }
-
-  return null;
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -100,20 +62,42 @@ const clip = (text: string | null, max: number) => {
   return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
 };
 
-function parse(html: string, pageUrl: string): Omit<SiteMeta, "fetchedAt"> {
-  const head = html.slice(0, (html.search(/<\/head>/i) + 1 || html.length + 1) - 1);
-  const tags = new Map<string, string>();
+const attribute = (name: string) => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
+const [PROPERTY, NAME, CONTENT] = [attribute("property"), attribute("name"), attribute("content")];
+const read = (tag: string, wanted: RegExp) => tag.match(wanted)?.slice(1).find((value) => value !== undefined);
 
-  for (const [tag] of head.matchAll(/<meta\b[^>]*>/gi)) {
-    const attribute = (name: string) =>
-      tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"))?.slice(1).find((v) => v !== undefined);
-    const key = (attribute("property") ?? attribute("name"))?.toLowerCase();
-    const content = attribute("content");
+/**
+ * The page is whatever its owner wants it to be, and this runs in the process
+ * that does everything else. So it is gone through once, always onwards from
+ * the end of the last tag: an expression that looks for the end of a tag from
+ * each of its many starts can take minutes.
+ */
+export function parse(html: string, pageUrl: string): Omit<SiteMeta, "fetchedAt"> {
+  const tags = new Map<string, string>();
+  let titleTag: string | null = null;
+
+  const starts = /<(?:meta\b|title\b|\/head>)/gi;
+  for (let start = starts.exec(html); start; start = starts.exec(html)) {
+    const what = start[0].toLowerCase();
+    const end = html.indexOf(">", start.index);
+    if (what === "</head>" || end < 0) break;
+    starts.lastIndex = end + 1;
+
+    if (what === "<title") {
+      const close = html.indexOf("<", end);
+      if (close < 0) break;
+      starts.lastIndex = close;
+      if (titleTag === null && close - end <= MAX_TAG) titleTag = html.slice(end + 1, close);
+      continue;
+    }
+    if (end - start.index > MAX_TAG) continue;
+    const tag = html.slice(start.index, end + 1);
+    const key = (read(tag, PROPERTY) ?? read(tag, NAME))?.toLowerCase();
+    const content = read(tag, CONTENT);
     if (key && content && !tags.has(key)) tags.set(key, content);
   }
 
   const pick = (...keys: string[]) => keys.map((key) => tags.get(key)).find(Boolean) ?? null;
-  const titleTag = head.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? null;
 
   let image: string | null = null;
   const rawImage = pick("og:image:secure_url", "og:image", "twitter:image", "twitter:image:src");

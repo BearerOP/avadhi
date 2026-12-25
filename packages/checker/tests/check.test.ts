@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
-import { brotliCompressSync, gzipSync } from "node:zlib";
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:zlib";
 import { runCheck, specOf, type CheckSpec } from "../index";
 import { isPrivateAddress, isPrivateHost } from "../guard";
+import { textOf } from "../http";
 import { open, seal } from "../secrets";
 
 process.env.ALLOW_PRIVATE_TARGETS = "1";
@@ -12,6 +14,14 @@ process.env.SECRETS_KEY = "test-key-test-key-test-key-test-key";
 const seen: { path: string; head: string; body: string }[] = [];
 const servers: Server[] = [];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A page of 5 MB, or of more than 1 MB when compressed, with the word on its first line. */
+const large = `<h1>needle</h1>${"All is well. ".repeat(400_000)}`;
+const dense = Buffer.concat([Buffer.from("needle "), randomBytes(1_500_000)]);
+const send = (encoding: string, body: Buffer) => (s: Socket) => {
+  s.write(`HTTP/1.1 200 OK\r\nContent-Encoding: ${encoding}\r\nContent-Length: ${body.length}\r\n\r\n`);
+  s.end(body);
+};
 
 const answers: Record<string, (socket: Socket) => unknown> = {
   "/ok": (s) => s.end("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"),
@@ -51,6 +61,18 @@ const answers: Record<string, (socket: Socket) => unknown> = {
       await sleep(1);
     }
   },
+  "/large-gzip": send("gzip", gzipSync(large)),
+  "/large-br": send("br", brotliCompressSync(large)),
+  "/large-deflate": send("deflate", deflateSync(large)),
+  "/large-raw": send("deflate", deflateRawSync(large)),
+  "/large-twice": send("gzip, br", brotliCompressSync(gzipSync(large))),
+  "/dense-gzip": send("gzip", gzipSync(dense)),
+  "/dense-br": send("br", brotliCompressSync(dense)),
+  "/dense-deflate": send("deflate", deflateSync(dense)),
+  "/dense-raw": send("deflate", deflateRawSync(dense)),
+  "/not-gzip": send("gzip", Buffer.from("needle, but not compressed")),
+  "/many-times": send(Array(50).fill("gzip").join(", "), gzipSync("needle")),
+  "/nul": (s) => s.end("HTTP/1.1 500 Err\0or\x07\x7f!\r\nContent-Length: 0\r\n\r\n"),
   "/continue": (s) => s.end("HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
   "/503": (s) => s.end("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"),
   "/empty": (s) => s.end(),
@@ -164,8 +186,22 @@ describe("conditions", () => {
     expect((await check("/gzip", { type: "KEYWORD_ABSENT", keyword: "nope" })).up).toBe(true);
     expect(await check("/ok", { type: "KEYWORD_ABSENT", keyword: "hello" })).toMatchObject({ up: false, cause: "The page contains “hello”" });
   });
-  test("a page that unpacks to something huge is refused", async () => {
+  test("only the start of a large compressed page is unpacked, and it is searched", async () => {
+    for (const path of ["/large-gzip", "/large-br", "/large-deflate", "/large-raw", "/large-twice", "/dense-gzip", "/dense-br", "/dense-deflate", "/dense-raw"])
+      expect([path, await check(path, { type: "KEYWORD", keyword: "needle" })]).toMatchObject([path, { up: true, cause: null }]);
+    for (const path of ["/not-gzip", "/many-times"]) expect([path, (await check(path, { type: "KEYWORD", keyword: "needle" })).up]).toEqual([path, false]);
+  });
+  test("a page that unpacks to something huge is read no further than any other", async () => {
+    const answer = { status: 200, statusText: "", url: "", headers: new Map([["content-encoding", "gzip"]]), body: gzipSync(Buffer.alloc(50 * 1024 * 1024)), truncated: false, certExpiresAt: null };
+    expect((await textOf(answer)).length).toBe(1024 * 1024);
     expect((await check("/bomb", { type: "KEYWORD", keyword: "x" })).up).toBe(false);
+  });
+  test("what is kept of an answer can be stored", async () => {
+    // Postgres refuses a NUL and half a character, and the check would be lost.
+    expect(await check("/nul")).toMatchObject({ up: false, statusCode: 500, statusText: "Err or !" });
+    const { cause } = await check("/ok", { type: "KEYWORD", keyword: `a\0${"b".repeat(36)}😀 and more` });
+    expect(cause).toStartWith("The page does not contain “a bbb");
+    expect([/\p{Cc}/u.test(cause!), cause!.isWellFormed()]).toEqual([false, true]);
   });
   test("status codes", async () => {
     expect((await check("/503", { type: "STATUS", statuses: [200, 503] })).up).toBe(true);

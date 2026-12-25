@@ -91,12 +91,18 @@ async function checkHttp(spec: CheckSpec, clock: Clock): Promise<Omit<CheckResul
   // A redirect that is not followed is itself the answer that was asked for.
   if (status >= 400 || (status >= 300 && spec.followRedirects)) return say(`HTTP ${status}`);
   if (reads) {
-    const has = textOf(answer).toLowerCase().includes((spec.keyword ?? "").toLowerCase());
+    const has = (await textOf(answer)).toLowerCase().includes((spec.keyword ?? "").toLowerCase());
     if (spec.type === "KEYWORD" && !has) return say(`The page does not contain “${clip(spec.keyword ?? "")}”`);
     if (spec.type === "KEYWORD_ABSENT" && has) return say(`The page contains “${clip(spec.keyword ?? "")}”`);
   }
   return say(null);
 }
+
+/**
+ * Text from outside as it can be stored: Postgres refuses a NUL, and half a
+ * character, and with it the whole check.
+ */
+const clean = (text: string) => text.replace(/\p{Cc}+/gu, " ").toWellFormed();
 
 const tidy = (value: string) => value.trim().toLowerCase().replace(/\.$/, "");
 
@@ -152,7 +158,7 @@ export async function runCheck(spec: CheckSpec): Promise<CheckResult> {
   clock.stop();
   const { phases } = clock;
   for (const name of Object.keys(phases) as (keyof Phases)[]) if (phases[name] !== null) phases[name] = Math.round(phases[name]!);
-  return { ...outcome, ms, phases };
+  return { ...outcome, statusText: clean(outcome.statusText), cause: outcome.cause === null ? null : clean(outcome.cause), ms, phases };
 }
 
 /** The columns of a stored monitor that a check needs. */

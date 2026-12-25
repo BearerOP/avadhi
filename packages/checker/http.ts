@@ -1,6 +1,6 @@
 import { connect as netConnect, isIP, type Socket } from "node:net";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
-import { brotliDecompressSync, constants, gunzipSync, inflateRawSync, inflateSync } from "node:zlib";
+import { constants, createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from "node:zlib";
 import { publicAddresses } from "./guard";
 
 // A small HTTP/1.1 client over plain sockets. fetch and node:https in Bun do
@@ -53,7 +53,9 @@ export class CheckError extends Error {
 
 const MAX_REDIRECTS = 5;
 const MAX_HEAD_BYTES = 64 * 1024;
-const MAX_INFLATED_BYTES = 4 * 1024 * 1024;
+/** How much of a page is unpacked: as much as is read of one that is not compressed. */
+const MAX_INFLATED_BYTES = 1024 * 1024;
+const MAX_ENCODINGS = 3;
 const USER_AGENT = "Mozilla/5.0 (compatible; AvadhiBot/1.0; +https://avadhi.bearerop.in)";
 
 /** Times the phases, and ends everything when the check has taken too long. */
@@ -259,20 +261,49 @@ async function readBody(reader: Reader, headers: Map<string, string>, maxBytes: 
   return { truncated: reader.buffer.length > maxBytes, body: Buffer.from(reader.take(maxBytes)) };
 }
 
-/** The page as text. What was cut off or is not readable is left out. */
-export function textOf(answer: HttpAnswer): string {
-  const options = { maxOutputLength: MAX_INFLATED_BYTES, finishFlush: constants.Z_SYNC_FLUSH };
+/**
+ * Unpacks the start of a page and stops at `maxBytes`, so neither a large page
+ * nor a small one that unpacks to something huge is a problem. The flush makes
+ * it give what it has when the page itself was cut off.
+ */
+function unpack(body: Buffer, encoding: "gzip" | "br" | "zlib" | "raw", maxBytes: number): Promise<Buffer> {
+  const options = { finishFlush: constants.Z_SYNC_FLUSH };
+  const stream =
+    encoding === "br"
+      ? createBrotliDecompress({ finishFlush: constants.BROTLI_OPERATION_FLUSH })
+      : encoding === "gzip"
+        ? createGunzip(options)
+        : encoding === "zlib"
+          ? createInflate(options)
+          : createInflateRaw(options);
+  return new Promise((resolve, reject) => {
+    const parts: Buffer[] = [];
+    let size = 0;
+    const done = () => resolve(Buffer.concat(parts).subarray(0, maxBytes));
+    stream.on("data", (part: Buffer) => {
+      parts.push(part);
+      size += part.length;
+      if (size < maxBytes) return;
+      done();
+      stream.destroy();
+    });
+    stream.on("end", done);
+    stream.on("error", reject);
+    stream.end(body);
+  });
+}
+
+/** The start of the page as text. What was cut off is left out. */
+export async function textOf(answer: HttpAnswer, maxBytes = MAX_INFLATED_BYTES): Promise<string> {
   let body = answer.body;
-  for (const encoding of (answer.headers.get("content-encoding") ?? "").toLowerCase().split(",").map((part) => part.trim()).reverse()) {
-    if (encoding === "gzip" || encoding === "x-gzip") body = gunzipSync(body, options);
-    else if (encoding === "br") body = brotliDecompressSync(body, { maxOutputLength: MAX_INFLATED_BYTES, finishFlush: constants.BROTLI_OPERATION_FLUSH });
-    else if (encoding === "deflate") {
-      try {
-        body = inflateSync(body, options);
-      } catch {
-        body = inflateRawSync(body, options);
-      }
-    } else if (encoding && encoding !== "identity") throw new CheckError(`The page is compressed in a way that cannot be read (${encoding.slice(0, 20)})`, "BAD_RESPONSE");
+  const encodings = (answer.headers.get("content-encoding") ?? "").toLowerCase().split(",").map((part) => part.trim()).reverse();
+  if (encodings.length > MAX_ENCODINGS) throw new CheckError("The page is compressed too many times", "BAD_RESPONSE");
+  for (const encoding of encodings) {
+    if (encoding === "gzip" || encoding === "x-gzip") body = await unpack(body, "gzip", maxBytes);
+    else if (encoding === "br") body = await unpack(body, "br", maxBytes);
+    // Some servers leave out the header that belongs around it.
+    else if (encoding === "deflate") body = await unpack(body, "zlib", maxBytes).catch(() => unpack(body, "raw", maxBytes));
+    else if (encoding && encoding !== "identity") throw new CheckError(`The page is compressed in a way that cannot be read (${encoding.slice(0, 20)})`, "BAD_RESPONSE");
   }
   const charset = answer.headers.get("content-type")?.match(/charset=["']?([\w-]+)/i)?.[1] ?? "utf-8";
   try {

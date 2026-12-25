@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { claimDue, keepHouse, percentileOf, pruneChecks, rebuildHours, recordCheck } from "store/checks";
+import { beginClaim, claimDue, keepHouse, percentileOf, pruneChecks, rebuildHours, recordCheck, releaseClaim } from "store/checks";
 import { getPublicStatusPage, getServiceDetail, monitorColumns, summarizeServices } from "store/metrics";
 import { call, cleanUp, db, mails, person, RUN, type Person } from "./setup";
 import { allSent } from "../utils/escalation";
@@ -188,7 +188,8 @@ describe("a monitor's checks", () => {
     await check(false);
     await report("down");
     mails.length = 0;
-    const due = () => db.website.update({ where: { id }, data: { nextCheckAt: new Date(0) } });
+    // Due, and its last check is over.
+    const due = () => db.website.update({ where: { id }, data: { nextCheckAt: new Date(0), queuedAt: null } });
 
     for (const path of [`/website/${id}/paused`, `/project/${project}/paused`]) {
       expect((await call(owner, "PUT", path, { paused: true })).status).toBe(200);
@@ -209,6 +210,118 @@ describe("a monitor's checks", () => {
     const taken = (await Promise.all([claimDue(1000), claimDue(1000), claimDue(1000)])).flat().filter((entry) => entry.id === id);
     expect(taken.length).toBe(1);
     expect((await claimDue(1000)).map((entry) => entry.id)).not.toContain(id);
+  });
+
+  test("a monitor is not queued again until its check is over, or lost", async () => {
+    const start = Date.now();
+    const claim = async (minutes: number) => (await claimDue(1000, new Date(start + minutes * 60_000))).find((entry) => entry.id === id);
+    await db.website.update({ where: { id }, data: { intervalSeconds: 60, nextCheckAt: new Date(start) } });
+    const first = (await claim(0))!;
+    expect(first.queuedAt).toEqual(new Date(start));
+    expect([await claim(1), await claim(1.9)]).toEqual([undefined, undefined]);
+
+    // Over: it is due at once, and once.
+    await releaseClaim(first);
+    const second = (await claim(4))!;
+    await releaseClaim(second);
+    expect(await claim(4)).toBeUndefined();
+
+    // Lost: taken again after a while. What then still ends late changes nothing.
+    const third = (await claim(5))!;
+    expect(await claim(6.9)).toBeUndefined();
+    const fourth = (await claim(7.5))!;
+    await releaseClaim(third);
+    expect(await db.website.findUniqueOrThrow({ where: { id } })).toMatchObject({ queuedAt: fourth.queuedAt });
+    await releaseClaim(fourth);
+    expect(await db.website.findUniqueOrThrow({ where: { id } })).toMatchObject({ queuedAt: null });
+  });
+
+  test("a check that waited for long has its full time once it begins, and only the latest one can begin", async () => {
+    const now = Date.now();
+    const claim = async (at: number) => (await claimDue(1000, new Date(at))).find((entry) => entry.id === id);
+    await db.website.update({ where: { id }, data: { intervalSeconds: 60, nextCheckAt: new Date(0), queuedAt: null } });
+    const early = (await claim(now - 170_000))!;
+    const late = (await claim(now - 40_000))!;
+    expect(await beginClaim(early)).toBe(false);
+    const queued = { ...late };
+    expect(await beginClaim(late)).toBe(true);
+    expect(await beginClaim(queued)).toBe(false);
+
+    // Two minutes after it was queued, not after it began: still running.
+    await releaseClaim(queued);
+    expect(await claim(now + 90_000)).toBeUndefined();
+    expect(await db.website.findUniqueOrThrow({ where: { id } })).toMatchObject({ queuedAt: late.queuedAt });
+    expect(await claim(now + 125_000)).toBeDefined();
+  });
+
+  test("when there is too much to take at once, organizations take turns", async () => {
+    const other = await person("turns");
+    const slug = (await call(other, "POST", "/org", { name: "Turns" })).data.slug;
+    const late = (await call(other, "POST", "/website", { name: "Late", org: slug, url: at("/") })).data.id;
+    const many = await Promise.all([1, 2, 3, 4].map(async (n) => (await add({ name: `Early ${n}`, url: at("/") })).data.id as string));
+    await db.website.updateMany({ data: { nextCheckAt: new Date(Date.now() + HOUR) } });
+    await db.website.updateMany({ where: { id: { in: many } }, data: { nextCheckAt: new Date(0) } });
+    await db.website.update({ where: { id: late }, data: { nextCheckAt: new Date(1000) } });
+    const taken = await claimDue(2);
+    expect(taken.map((entry) => entry.id)).toContain(late);
+    expect(new Set(taken.map((entry) => entry.org)).size).toBe(2);
+    expect((await claimDue(1000)).length).toBe(3);
+  });
+
+  test("checks that only make sure of a change are listed, but are not in the uptime", async () => {
+    await db.website.update({ where: { id }, data: { intervalSeconds: 1800, failuresToAlert: 5 } });
+    const now = new Date();
+    const base = Math.floor(now.getTime() / HOUR) * HOUR - 4 * HOUR;
+    const minute = (n: number) => new Date(base + n * 60_000);
+    for (const n of [-90, -60, -30]) await check(true, minute(n));
+    // Down for two and a half minutes around the hour, then two good ones to close it.
+    for (const n of [0, 0.5, 1, 1.5]) expect((await check(false, minute(58 + n)))!.down).toBe(false);
+    expect((await check(false, minute(60)))!.down).toBe(true);
+    await report("down", { since: minute(58).toISOString() });
+    await check(true, minute(90));
+    expect((await check(true, minute(90.5)))!.recovered).toBe(true);
+    await report("up");
+    await check(true, minute(120));
+
+    const ticks = await db.websiteTick.findMany({ where: { website_id: id }, orderBy: { createdAt: "asc" } });
+    expect(ticks.map((tick) => tick.recheck)).toEqual([false, false, false, false, true, true, true, true, false, true, false]);
+    const [day, month] = [await getServiceDetail(await row(), "24h", now), await getServiceDetail(await row(), "30d", now)];
+    for (const { stats, service, checks } of [day, month]) {
+      expect(stats).toMatchObject({ checks: 6, failed: 1, avgMs: 100 });
+      expect(service.uptime).toEqual({ d1: 83.33, d7: 83.33, d30: 83.33, d90: 83.33 });
+      expect(service.days.reduce((sum, bucket) => sum + bucket.down, 0)).toBe(1);
+      expect(checks.length).toBe(11);
+    }
+    const key = { where: { website_id: id }, orderBy: { hour: "asc" } } as const;
+    const live = await db.hourlyStat.findMany(key);
+    await rebuildHours(minute(-120), now);
+    expect(await db.hourlyStat.findMany(key)).toEqual(live);
+    // Old, they go like the others.
+    await pruneChecks(new Date(now.getTime() + 9 * 24 * HOUR));
+    expect(await db.websiteTick.count({ where: { website_id: id } })).toBe(0);
+  });
+
+  test("an hour with nothing but rechecks is let go too", async () => {
+    await db.website.update({ where: { id }, data: { failuresToAlert: 3 } });
+    const hour = Math.floor(Date.now() / HOUR) * HOUR - 10 * 24 * HOUR;
+    await check(false, new Date(hour - 20_000));
+    await check(false, new Date(hour + 15_000));
+    expect(await db.hourlyStat.count({ where: { website_id: id } })).toBe(1);
+    await pruneChecks();
+    expect(await db.websiteTick.count({ where: { website_id: id } })).toBe(0);
+  });
+
+  test("with a short interval, a recheck at the usual time counts as usual", async () => {
+    await db.website.update({ where: { id }, data: { intervalSeconds: 60, failuresToAlert: 5 } });
+    const start = Date.now() - 10 * 60_000;
+    for (const seconds of [0, 30, 60, 90, 120]) await check(false, new Date(start + seconds * 1000));
+    const ticks = await db.websiteTick.findMany({ where: { website_id: id }, orderBy: { createdAt: "asc" } });
+    expect(ticks.map((tick) => tick.recheck)).toEqual([false, true, false, true, false]);
+  });
+
+  test("a check of a monitor that was removed meanwhile is dropped", async () => {
+    await call(owner, "DELETE", `/website/${id}`);
+    expect(await check(true)).toBeNull();
   });
 
   test("hourly sums say what the checks say, however they were made", async () => {

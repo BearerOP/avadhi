@@ -1,6 +1,7 @@
 // Uptime figures. Up to a week they are read from the checks themselves
 // (WebsiteTick), beyond that from the hourly sums (HourlyStat); checks.ts
-// writes both.
+// writes both. A check that only made sure of the one before it (recheck) is in
+// none of the figures, only in the list of checks: checks.ts says why.
 //
 // The API uses these for the signed-in dashboard and the site uses them for
 // public status pages, so both always show the same numbers.
@@ -256,7 +257,7 @@ async function summarize(
              (COUNT(*) FILTER (WHERE "status" = 'DOWN'))::int AS down,
              (SUM("response_time_ms") FILTER (WHERE "status" = 'UP'))::bigint AS sum_ms
       FROM "WebsiteTick"
-      WHERE "website_id" IN (${idList}) AND "createdAt" >= ${dayAgo.toISOString()}::timestamp
+      WHERE "website_id" IN (${idList}) AND "createdAt" >= ${dayAgo.toISOString()}::timestamp AND NOT "recheck"
       GROUP BY 1, 2
     `,
     prismaClient.$queryRaw<
@@ -450,7 +451,7 @@ async function fromChecks(id: string, since: string, bucketSeconds: number): Pro
              (AVG(COALESCE("wait_ms", 0)) FILTER (WHERE ${known}))::float8 AS wait,
              (AVG(COALESCE("transfer_ms", 0)) FILTER (WHERE ${known}))::float8 AS transfer
       FROM "WebsiteTick"
-      WHERE "website_id" = ${id} AND "createdAt" >= ${since}::timestamp
+      WHERE "website_id" = ${id} AND "createdAt" >= ${since}::timestamp AND NOT "recheck"
       GROUP BY 1
       ORDER BY 1
     `,
@@ -465,7 +466,7 @@ async function fromChecks(id: string, since: string, bucketSeconds: number): Pro
              (COUNT(*) FILTER (WHERE "status" = 'UP'))::int AS up,
              (COUNT(*) FILTER (WHERE "status" = 'DOWN'))::int AS down
       FROM "WebsiteTick"
-      WHERE "website_id" = ${id} AND "createdAt" >= ${since}::timestamp
+      WHERE "website_id" = ${id} AND "createdAt" >= ${since}::timestamp AND NOT "recheck"
     `,
   ]);
   const total = totals[0]!;

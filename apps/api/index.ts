@@ -5,7 +5,7 @@ import cors from "cors";
 import v1Router from "./routes/v1/index";
 import 'dotenv/config';
 import { warnCertificates } from "./utils/certificates";
-import { escalateDue } from "./utils/escalation";
+import { allSent, escalateDue } from "./utils/escalation";
 
 declare global {
     namespace Express {
@@ -63,7 +63,7 @@ app.use("/api/v1", v1Router);
 // Checked once a minute; a run that is still going is not started again.
 let escalating = false;
 setInterval(async () => {
-  if (escalating) return;
+  if (escalating || stopping) return;
   escalating = true;
   try {
     await escalateDue();
@@ -76,9 +76,30 @@ setInterval(async () => {
 
 // Certificates that expire soon, once an hour. Each warning is claimed in the
 // database, so a restart does not send it again.
-const certificates = () => warnCertificates().catch((error) => console.error("Certificate warnings failed:", error));
+let warning: Promise<void> = Promise.resolve();
+const certificates = () => (warning = warnCertificates().catch((error) => console.error("Certificate warnings failed:", error)));
 setTimeout(certificates, 60_000);
 setInterval(certificates, 60 * 60_000);
+
+// Render stops the old process on every deploy. Messages on their way get a
+// moment to arrive; what is not sent by then is in the database, and the new
+// process sends it.
+const LAST_MOMENT_MS = 20_000;
+let stopping = false;
+export async function stop() {
+  stopping = true;
+  console.log("Stopping: waiting for messages on their way");
+  await Promise.race([Promise.all([allSent(), warning]), new Promise((resolve) => setTimeout(resolve, LAST_MOMENT_MS))]).catch(() => {});
+}
+
+// Inside server.ts, that file ends the process.
+if (import.meta.main) {
+  process.on("SIGTERM", async () => {
+    if (stopping) return;
+    await stop();
+    process.exit(0);
+  });
+}
 
 const port = process.env.PORT || 8000;
 

@@ -6,7 +6,8 @@
     ".": "./index.ts",
     "./guard": "./guard.ts",
     "./http": "./http.ts",
-    "./secrets": "./secrets.ts"
+    "./secrets": "./secrets.ts",
+    "./turns": "./turns.ts"
   },
   "scripts": {
     "test": "bun test",

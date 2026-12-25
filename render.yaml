@@ -17,7 +17,8 @@ services:
     buildCommand: bun install
     # The free plan has no pre-deploy step, so migrations run on every start.
     # `migrate deploy` only applies what is missing.
-    startCommand: cd packages/store && npx prisma migrate deploy && cd ../.. && bun server.ts
+    # `exec` puts bun in the shell's place, so it gets the signal to stop.
+    startCommand: cd packages/store && npx prisma migrate deploy && cd ../.. && exec bun server.ts
     healthCheckPath: /health
     autoDeployTrigger: commit
     # Changes to the web app alone do not redeploy the backend.

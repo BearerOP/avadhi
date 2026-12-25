@@ -17,32 +17,34 @@ export const client = process.env.REDIS_URL
 client.on("error", (err) => console.log("Redis Client Error", err));
 await client.connect();
 
-type WebsiteEvent = { url: string, id: string }
+// Which monitor to check, whose it is, and when it was queued.
+type WebsiteEvent = { id: string, org: string, queuedAt: string }
 type MessageType = {
   id: string,
-  message: {
-    url: string,
-    id: string
-  }
+  message: WebsiteEvent
 }
 
 const STREAM_NAME = "avadhi:website";
 
-// Acknowledged entries stay in a stream until it is trimmed.
+// Acknowledged entries stay in a stream until it is trimmed. Should that ever
+// drop one nobody has read, its monitor is queued again a few minutes later
+// (claimDue in store/checks).
 const MAX_LENGTH = 1000;
 
 export async function xAddBulk(websites: WebsiteEvent[]) {
   await Promise.all(
-    websites.map(({ url, id }) =>
-      client.xAdd(STREAM_NAME, '*', { url, id }, { TRIM: { strategy: 'MAXLEN', strategyModifier: '~', threshold: MAX_LENGTH } })
+    websites.map(({ id, org, queuedAt }) =>
+      client.xAdd(STREAM_NAME, '*', { id, org, queuedAt }, { TRIM: { strategy: 'MAXLEN', strategyModifier: '~', threshold: MAX_LENGTH } })
     )
   );
 }
 
 // Empties the stream but keeps its consumer groups. Deleting the key would drop
 // the groups too, and every worker's XREADGROUP would then fail with NOGROUP.
-export async function xClear() {
-  await client.xTrim(STREAM_NAME, 'MAXLEN', 0);
+// Returns what was in it, read and emptied in one step so nothing slips between.
+export async function xClear(): Promise<WebsiteEvent[]> {
+  const [entries] = await client.multi().xRange(STREAM_NAME, '-', '+').xTrim(STREAM_NAME, 'MAXLEN', 0).exec();
+  return (entries as unknown as MessageType[]).map(({ message }) => message);
 }
 
 // Creates the stream and the consumer group when either is missing. A Redis

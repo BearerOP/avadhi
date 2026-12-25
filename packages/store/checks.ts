@@ -2,6 +2,11 @@
 // up by the hour (HourlyStat) for 90. Everything longer than a week is read
 // from the hours, so a year of monitoring does not need a year of rows.
 //
+// While it is not yet sure that something changed, a check is repeated early.
+// Such a check says nothing about the time in between, and counted like the
+// others it would make a short outage look long. It is stored as it is, marked
+// `recheck`, and left out of every sum.
+//
 // Times go in as `::timestamp` in UTC, as everywhere in this package.
 
 import { Prisma } from "./generated/prisma";
@@ -15,6 +20,13 @@ export const RAW_DAYS = 8;
 const HOURLY_DAYS = 91;
 /** How soon a check is repeated while it is not yet sure that something changed. */
 const RECHECK_MS = 30_000;
+/**
+ * After this long, a check that was queued and not begun, or begun and not
+ * finished, counts as lost. One that is begun takes 30 seconds at most, however
+ * often it is redirected, and a moment to read and store. Waiting for its turn
+ * may take longer: then it is queued again, and only the later one can begin.
+ */
+export const LOST_AFTER_MS = 2 * 60_000;
 
 /** Upper bounds of the response-time buckets, in ms; the last one is open. */
 export const HISTOGRAM_BOUNDS = [50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 10000];
@@ -73,6 +85,21 @@ export async function recordCheck(check: CheckToStore): Promise<Standing | null>
   // A name that is looked up is the least any measured check has.
   const phased = up && Object.values(phases).some((value) => value !== null);
 
+  // A recheck: the check before it left something to make sure of, and a whole
+  // interval has not passed since the last one that counts. Once it has, this is
+  // when a check was due anyway, which happens when the interval is short.
+  const [before] = await prismaClient.$queryRaw<{ recheck: boolean }[]>`
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM "Incident" WHERE "website_id" = w."id" AND "resolvedAt" IS NULL AND NOT "test")
+             THEN w."passStreak" > 0 AND w."passStreak" < w."successesToClose"
+             ELSE w."failStreak" > 0 AND w."failStreak" < w."failuresToAlert" END
+           AND EXISTS (SELECT 1 FROM "WebsiteTick" t WHERE t."website_id" = w."id" AND NOT t."recheck" AND t."createdAt" <= ${utc(check.at)}::timestamp
+                       AND t."createdAt" > ${utc(check.at)}::timestamp - make_interval(secs => w."intervalSeconds")) AS recheck
+    FROM "Website" w WHERE w."id" = ${websiteId}
+  `;
+  // Removed while it was being checked.
+  if (!before) return null;
+  const { recheck } = before;
+
   const [, , rows] = await prismaClient.$transaction([
     prismaClient.websiteTick.create({
       data: {
@@ -89,6 +116,7 @@ export async function recordCheck(check: CheckToStore): Promise<Standing | null>
         tls_ms: phases.tls,
         wait_ms: phases.wait,
         transfer_ms: phases.transfer,
+        recheck,
       },
       select: { id: true },
     }),
@@ -101,6 +129,7 @@ export async function recordCheck(check: CheckToStore): Promise<Standing | null>
              ARRAY(SELECT CASE WHEN ${up} AND i = width_bucket(${ms}::int, ${BOUNDS}) THEN 1 ELSE 0 END FROM generate_series(0, ${BUCKETS - 1}::int) i ORDER BY i),
              ${phased ? 1 : 0}::int, ${phased ? n(phases.dns) : 0}::int, ${phased ? n(phases.connect) : 0}::int,
              ${phased ? n(phases.tls) : 0}::int, ${phased ? n(phases.wait) : 0}::int, ${phased ? n(phases.transfer) : 0}::int
+      WHERE NOT ${recheck}::boolean
       ON CONFLICT ("website_id", "hour") DO UPDATE SET
         "up" = h."up" + EXCLUDED."up",
         "down" = h."down" + EXCLUDED."down",
@@ -141,23 +170,75 @@ export async function recordCheck(check: CheckToStore): Promise<Standing | null>
   };
 }
 
+/** A check that was taken: whose it is, and when, which tells it from a later one of the same monitor. */
+export interface Claim {
+  id: string;
+  /** Its organization. Checks take turns by it. */
+  org: string;
+  queuedAt: Date;
+}
+
 /**
  * Takes the monitors whose time has come and sets their next time, in one
  * statement: two schedulers at once would not take the same one. One that was
  * missed for long, because nothing was running, is checked once and not once
- * for every time missed.
+ * for every time missed. One whose last check has not finished is left alone
+ * and stays due. When there are more than `limit`, every organization gets its
+ * first one before any gets its second.
  */
-export function claimDue(limit: number, now = new Date()): Promise<{ id: string; url: string }[]> {
+export function claimDue(limit: number, now = new Date()): Promise<Claim[]> {
+  const isDue = Prisma.sql`w."nextCheckAt" <= ${utc(now)}::timestamp AND w."pausedAt" IS NULL
+      AND (w."queuedAt" IS NULL OR w."queuedAt" < ${utc(new Date(now.getTime() - LOST_AFTER_MS))}::timestamp)`;
+  // Asked again where the rows are locked: another scheduler may have just taken one.
   return prismaClient.$queryRaw`
-    UPDATE "Website" SET "nextCheckAt" = GREATEST("nextCheckAt" + make_interval(secs => "intervalSeconds"),
-                                                  ${utc(now)}::timestamp + make_interval(secs => "intervalSeconds" / 2.0))
-    WHERE "id" IN (
-      SELECT w."id" FROM "Website" w LEFT JOIN "Project" p ON p."id" = w."project_id"
-      WHERE w."nextCheckAt" <= ${utc(now)}::timestamp AND w."pausedAt" IS NULL AND p."pausedAt" IS NULL
-      ORDER BY w."nextCheckAt" LIMIT ${limit}::int
+    WITH due AS (
+      SELECT w."id", COALESCE(t."org_id", w."id") AS org,
+             row_number() OVER (PARTITION BY COALESCE(t."org_id", w."id") ORDER BY w."nextCheckAt") AS turn
+      FROM "Website" w LEFT JOIN "Project" p ON p."id" = w."project_id" LEFT JOIN "Team" t ON t."id" = p."team_id"
+      WHERE ${isDue} AND p."pausedAt" IS NULL
+    ), taken AS (
+      SELECT w."id", due.org FROM "Website" w JOIN due ON due."id" = w."id"
+      WHERE ${isDue}
+      ORDER BY due.turn, w."nextCheckAt" LIMIT ${limit}::int
       FOR UPDATE OF w SKIP LOCKED
     )
-    RETURNING "id", "url"
+    UPDATE "Website" w SET
+      "queuedAt" = ${utc(now)}::timestamp,
+      "nextCheckAt" = GREATEST(w."nextCheckAt" + make_interval(secs => w."intervalSeconds"),
+                               ${utc(now)}::timestamp + make_interval(secs => w."intervalSeconds" / 2.0))
+    FROM taken WHERE w."id" = taken."id"
+    RETURNING w."id", taken.org, w."queuedAt"
+  `;
+}
+
+/**
+ * Asked right before a check runs. The claim starts afresh, so the time it
+ * waited does not count, and whoever still holds the old one can neither run
+ * nor release it. False when it is that one: it was let go or queued again.
+ */
+export async function beginClaim(claim: Claim): Promise<boolean> {
+  const { id, queuedAt } = claim;
+  const now = new Date();
+  const count = await prismaClient.$executeRaw`
+    UPDATE "Website" SET "queuedAt" = ${utc(now)}::timestamp WHERE "id" = ${id} AND "queuedAt" = ${utc(queuedAt)}::timestamp`;
+  if (count > 0) claim.queuedAt = now;
+  return count > 0;
+}
+
+type Held = Pick<Claim, "id" | "queuedAt">;
+
+/** This check is over, whatever came of it, so the next may be queued. Not where another already is. */
+export async function releaseClaim({ id, queuedAt }: Held): Promise<void> {
+  await prismaClient.$executeRaw`UPDATE "Website" SET "queuedAt" = NULL WHERE "id" = ${id} AND "queuedAt" = ${utc(queuedAt)}::timestamp`;
+}
+
+/** These checks never ran to their end, so they are due again at once: one of them may be making sure of an outage. */
+export async function giveBackClaims(claims: Held[]): Promise<void> {
+  if (claims.length === 0) return;
+  await prismaClient.$executeRaw`
+    UPDATE "Website" w SET "queuedAt" = NULL, "nextCheckAt" = LEAST(w."nextCheckAt", ${utc(new Date())}::timestamp)
+    FROM unnest(${claims.map(({ id }) => id)}::text[], ${claims.map(({ queuedAt }) => utc(queuedAt))}::text[]) AS held(id, at)
+    WHERE w."id" = held.id AND w."queuedAt" = held.at::timestamp
   `;
 }
 
@@ -181,7 +262,7 @@ export function rebuildHours(from: Date, until: Date): Promise<number> {
              width_bucket("response_time_ms", ${BOUNDS}) AS b,
              COALESCE("dns_ms", "connect_ms", "tls_ms", "wait_ms", "transfer_ms") IS NOT NULL AS known
       FROM "WebsiteTick"
-      WHERE "status" <> 'UNKNOWN' AND "createdAt" >= ${utc(hourOf(from))}::timestamp AND "createdAt" < ${utc(until)}::timestamp
+      WHERE "status" <> 'UNKNOWN' AND NOT "recheck" AND "createdAt" >= ${utc(hourOf(from))}::timestamp AND "createdAt" < ${utc(until)}::timestamp
     ) checks
     GROUP BY 1, 2
     ON CONFLICT ("website_id", "hour") DO UPDATE SET
@@ -194,7 +275,8 @@ export function rebuildHours(from: Date, until: Date): Promise<number> {
 
 /**
  * Lets go of checks older than RAW_DAYS, one hour of one monitor at a time and
- * only where the stored sums of that hour count exactly the same checks.
+ * only where the stored sums of that hour count exactly the same checks. An
+ * hour with nothing but rechecks has no sums.
  */
 export async function pruneChecks(now = new Date()): Promise<number> {
   const cutoff = utc(new Date(hourOf(now).getTime() - RAW_DAYS * DAY_MS));
@@ -204,10 +286,11 @@ export async function pruneChecks(now = new Date()): Promise<number> {
       DELETE FROM "WebsiteTick" t USING (
         SELECT raw."website_id", raw.h FROM (
           SELECT "website_id", date_trunc('hour', "createdAt") AS h,
-                 COUNT(*) FILTER (WHERE "status" = 'UP') AS up, COUNT(*) FILTER (WHERE "status" = 'DOWN') AS down
+                 COUNT(*) FILTER (WHERE "status" = 'UP' AND NOT "recheck") AS up, COUNT(*) FILTER (WHERE "status" = 'DOWN' AND NOT "recheck") AS down
           FROM "WebsiteTick" WHERE "createdAt" < ${cutoff}::timestamp GROUP BY 1, 2
         ) raw
-        JOIN "HourlyStat" s ON s."website_id" = raw."website_id" AND s."hour" = raw.h AND s."up" = raw.up AND s."down" = raw.down
+        LEFT JOIN "HourlyStat" s ON s."website_id" = raw."website_id" AND s."hour" = raw.h
+        WHERE COALESCE(s."up", 0) = raw.up AND COALESCE(s."down", 0) = raw.down
         LIMIT 500
       ) done
       WHERE t."website_id" = done."website_id" AND t."createdAt" >= done.h AND t."createdAt" < done.h + interval '1 hour'

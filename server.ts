@@ -8,9 +8,27 @@
 process.env.WORKER_ID ||= "worker-1";
 process.env.REGION_ID ||= "default";
 
-await import("./apps/api/index.ts");
-await import("./apps/pusher/index.ts");
-await import("./apps/worker/index.ts");
+const api = await import("./apps/api/index.ts");
+
+// Render sends SIGTERM on every deploy and ends the process by force after 30
+// seconds. The three share it, so this is the only place that exits: once the
+// API's messages are on their way and the claims of the checks are let go.
+let pusher: typeof import("./apps/pusher/index.ts") | undefined;
+let worker: typeof import("./apps/worker/index.ts") | undefined;
+let stopping = false;
+process.on("SIGTERM", async () => {
+  if (stopping) return;
+  stopping = true;
+  setTimeout(() => process.exit(0), 25_000);
+  const sent = api.stop();
+  for (const result of await Promise.allSettled([sent, pusher?.stop(), worker?.stop(sent)])) {
+    if (result.status === "rejected") console.error("Stopping failed:", result.reason);
+  }
+  process.exit(0);
+});
+
+pusher = await import("./apps/pusher/index.ts");
+worker = await import("./apps/worker/index.ts");
 
 // A free Render service is put to sleep after 15 minutes without a request
 // from outside, and a sleeping process checks nothing. A request to our own
