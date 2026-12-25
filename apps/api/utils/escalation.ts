@@ -4,6 +4,7 @@ import { prismaClient } from "store/client";
 import { channelMessage, mailFor, type Notice } from "./alert-messages";
 import { invalidate } from "./cache";
 import { insist, postTo } from "./channels";
+import { takeMail } from "./mail-limit";
 import { sendMail } from "./notifier";
 import { alertContext, levelsOf, policyFor, resolveStep, wholeTeam, type AlertContext, type Target } from "./policy";
 
@@ -43,8 +44,11 @@ export const allSent = async () => {
 
 const monitorOf = (website: AlertContext): Notice["monitor"] => ({ id: website.id, name: website.name, url: website.url, project: website.project?.name ?? null });
 
+/** News that somebody has to act on. The rest can do without the last of the day's emails. */
+const URGENT: readonly Notice["kind"][] = ["down", "still", "everyone"];
+
 /** Tells everyone at once, a few emails at a time, and returns who could not be reached. */
-export async function tell(targets: (Target & { token?: string })[], notice: Notice): Promise<string[]> {
+export async function tell(orgId: string, targets: (Target & { token?: string })[], notice: Notice): Promise<string[]> {
   const failed: string[] = [];
   const people = targets.filter((target) => target.kind === "person");
   const channels = targets.filter((target) => target.kind === "channel");
@@ -52,6 +56,10 @@ export async function tell(targets: (Target & { token?: string })[], notice: Not
   const mailer = async () => {
     for (let person = queue.shift(); person; person = queue.shift()) {
       const { email, name, token, member } = person;
+      if (!(await takeMail(orgId, URGENT.includes(notice.kind) && !notice.incident?.test))) {
+        failed.push(`${name}: The daily limit of emails is reached`);
+        continue;
+      }
       const mail = mailFor(notice, { token, member });
       const problem = await insist(async () => ((await sendMail(email, mail.subject, mail.text, mail.html)) ? null : { problem: "The email could not be sent" }));
       if (problem) failed.push(`${name}: ${problem}`);
@@ -78,9 +86,9 @@ function noticeOf(incident: Incident, kind: Notice["kind"], more: Partial<Notice
   };
 }
 
-const deliver = (incident: { id: string }, targets: (Target & { token?: string })[], notice: Notice) =>
+const deliver = (incident: Incident, targets: (Target & { token?: string })[], notice: Notice) =>
   inBackground(async () => {
-    const failed = await tell(targets, notice);
+    const failed = await tell(incident.Website.project?.team?.organization.id ?? "", targets, notice);
     if (failed.length > 0) await note(incident.id, "failed", { text: failed.join("; ").slice(0, 1000) });
   });
 

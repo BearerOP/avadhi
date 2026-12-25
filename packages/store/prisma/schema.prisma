@@ -27,9 +27,6 @@ model User {
   providerId    String? // OAuth provider user ID
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
-  websites      Website[]
-  projects      Project[]
-  statusPages   StatusPage[]
   accounts      Account[]
   sessions      Session[]
   orgs          OrgMember[]
@@ -53,6 +50,19 @@ model Organization {
   teams       Team[]
   invitations Invitation[]
   audit       AuditEntry[]
+  mails       MailCount[]
+}
+
+// Emails sent for an organization on one day (UTC). The mail account has a
+// daily limit that everyone shares, see apps/api/utils/mail-limit.ts.
+model MailCount {
+  org_id       String
+  day          DateTime     @db.Date
+  sent         Int          @default(0)
+  organization Organization @relation(fields: [org_id], references: [id], onDelete: Cascade)
+
+  @@id([org_id, day])
+  @@index([day])
 }
 
 model OrgMember {
@@ -207,13 +217,7 @@ model Project {
   pausedAt    DateTime?
   team        Team?            @relation(fields: [team_id], references: [id], onDelete: Cascade)
   team_id     String?
-  /**
-   * Who created it. The team owns it, so it outlives that person's account.
-   */
-  user        User?            @relation(fields: [user_id], references: [id], onDelete: SetNull)
-  user_id     String?
 
-  @@index([user_id])
   @@index([team_id])
 }
 
@@ -408,16 +412,10 @@ model Website {
   incidents   Incident[]
   hours       HourlyStat[]
   statusPages StatusPageService[]
-  /**
-   * Who added it. Its project, and through it a team, owns it.
-   */
-  user        User?               @relation(fields: [user_id], references: [id], onDelete: SetNull)
-  user_id     String?
   project     Project?            @relation(fields: [project_id], references: [id], onDelete: Cascade)
   project_id  String?
 
   // The same address may be watched more than once, in different ways.
-  @@index([user_id])
   @@index([project_id])
   @@index([nextCheckAt])
 }
@@ -473,13 +471,7 @@ model StatusPage {
   services    StatusPageService[]
   team        Team?               @relation(fields: [team_id], references: [id], onDelete: Cascade)
   team_id     String?
-  /**
-   * Who created it; the team owns it.
-   */
-  user        User?               @relation(fields: [user_id], references: [id], onDelete: SetNull)
-  user_id     String?
 
-  @@index([user_id])
   @@index([team_id])
 }
 

@@ -9,6 +9,9 @@ import { mailHtml, mailText, type MailContent } from "../../utils/mail-layout";
 import { sendMail } from "../../utils/notifier";
 import { audit, createOrganization, hashToken, newToken } from "../../utils/orgs";
 import { ADDRESS, dropTarget } from "../../utils/policy";
+import { exportOrganization } from "../../utils/export";
+import { MAX_MEMBERS, MAX_PAGES, MAX_SERVICES, MAX_TEAMS } from "../../utils/limits";
+import { mailsToday, orgMailLimit, takeMail } from "../../utils/mail-limit";
 import { cleanName } from "../../utils/validate";
 
 // Organizations, their teams and people. Which role may do what is decided in
@@ -19,8 +22,6 @@ const orgsRouter = Router();
 orgsRouter.use(nextAuthSessionAuth);
 
 const MAX_ORGS = 5;
-const MAX_TEAMS = 20;
-const MAX_MEMBERS = 100;
 const INVITES_PER_DAY = 20;
 const INVITE_DAYS = 7;
 
@@ -74,6 +75,49 @@ orgsRouter.patch(
     await prismaClient.organization.update({ where: { id: org.id }, data: { name } });
     await audit(org.id, req.user, "organization.renamed", `${org.name} to ${name}`);
     invalidate(org.id);
+  })
+);
+
+// Everything in it goes: teams, monitors with their history, status pages.
+// Its name has to be typed, because nothing brings it back.
+orgsRouter.delete(
+  "/:org",
+  handle(async (req) => {
+    const org = (await accessOf(req.userId!)).org(req.params.org, "org.own");
+    if (String(req.body?.name ?? "").trim() !== org.name) throw new HttpError(400, "Type the organization's name to delete it", "name");
+    await prismaClient.organization.delete({ where: { id: org.id } });
+    invalidate(org.id);
+  })
+);
+
+orgsRouter.get(
+  "/:org/usage",
+  handle(async (req) => {
+    const org = (await accessOf(req.userId!)).org(req.params.org);
+    const [monitors, members, teams, statusPages, emails] = await Promise.all([
+      prismaClient.website.count({ where: { project: { team: { org_id: org.id } } } }),
+      prismaClient.orgMember.count({ where: { org_id: org.id } }),
+      prismaClient.team.count({ where: { org_id: org.id } }),
+      prismaClient.statusPage.count({ where: { team: { org_id: org.id } } }),
+      mailsToday(org.id),
+    ]);
+    return {
+      monitors: { used: monitors, limit: MAX_SERVICES },
+      members: { used: members, limit: MAX_MEMBERS },
+      teams: { used: teams, limit: MAX_TEAMS },
+      statusPages: { used: statusPages, limit: MAX_PAGES },
+      emails: { used: emails, limit: orgMailLimit() },
+    };
+  })
+);
+
+orgsRouter.get(
+  "/:org/export",
+  handle(async (req) => {
+    const org = (await accessOf(req.userId!)).org(req.params.org, "org.manage");
+    const file = await exportOrganization(org.id);
+    await audit(org.id, req.user, "organization.exported");
+    return file;
   })
 );
 
@@ -294,7 +338,7 @@ async function assertMaySend(orgId: string) {
   if (sent >= INVITES_PER_DAY) throw new HttpError(429, `Up to ${INVITES_PER_DAY} invitations can be sent in 24 hours`);
 }
 
-async function mailInvitation(input: { email: string; org: string; inviter: string; team: string | null; token: string }) {
+async function mailInvitation(orgId: string, input: { email: string; org: string; inviter: string; team: string | null; token: string }) {
   const content: MailContent = {
     preview: `${input.inviter} invited you to ${input.org}`,
     title: `Join ${input.org} on Avadhi`,
@@ -305,6 +349,7 @@ async function mailInvitation(input: { email: string; org: string; inviter: stri
     buttons: [{ label: "View invitation", url: `${webOrigin()}/invite/${input.token}` }],
     footnote: "If you did not expect this, ignore it and nothing happens.",
   };
+  if (!(await takeMail(orgId, false))) return null;
   return sendMail(input.email, `${input.inviter} invited you to ${input.org} on Avadhi`, mailText(content), mailHtml(content));
 }
 
@@ -354,7 +399,7 @@ orgsRouter.post(
         throw error;
       });
     await audit(org.id, req.user, "invitation.sent", email);
-    const sent = await mailInvitation({ email, org: org.name, inviter: req.user.name || req.user.email, team: team?.name ?? null, token });
+    const sent = await mailInvitation(org.id, { email, org: org.name, inviter: req.user.name || req.user.email, team: team?.name ?? null, token });
     return { id: invitation.id, mailed: Boolean(sent) };
   }, 201)
 );
@@ -385,7 +430,7 @@ orgsRouter.post(
       data: { tokenHash: hashToken(token), sentAt: new Date(), expiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000) },
     });
     await audit(org.id, req.user, "invitation.resent", invitation.email);
-    const sent = await mailInvitation({
+    const sent = await mailInvitation(org.id, {
       email: invitation.email,
       org: org.name,
       inviter: req.user.name || req.user.email,

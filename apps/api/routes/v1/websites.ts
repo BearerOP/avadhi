@@ -8,6 +8,7 @@ import { accessOf, projectFor, websiteFor } from "../../utils/access";
 import { cached, invalidate } from "../../utils/cache";
 import { HttpError, handle, valid } from "../../utils/http";
 import { readMonitor, toForm, toRow } from "../../utils/monitor";
+import { MAX_SERVICES } from "../../utils/limits";
 import { cleanName, readPaused } from "../../utils/validate";
 import { readSiteMeta } from "../../utils/site-meta";
 import { closeQuietly, startTest } from "../../utils/escalation";
@@ -22,7 +23,6 @@ const DETAIL_TTL_MS = 20_000;
 // While a first check or a second look is seconds away.
 const SOON_TTL_MS = 2_000;
 const soon = (service: ServiceSummary) => service.status === "pending" || service.confirming;
-const MAX_SERVICES = 50;
 
 // Every service the person can see in one organization, with its state, uptime
 // windows and 90 days of history: one request draws the whole dashboard.
@@ -108,7 +108,7 @@ websitesRouter.post(
 
     // A service always lives in a project: an existing one, a new one by the
     // given name, or failing both a new one named after it.
-    let project: { connect: { id: string } } | { create: { name: string; team_id: string; user_id: string } };
+    let project: { connect: { id: string } } | { create: { name: string; team_id: string } };
     let orgId: string;
     if (typeof body.projectId === "string" && body.projectId) {
       const found = await projectFor(access, body.projectId, "team.operate");
@@ -123,7 +123,7 @@ websitesRouter.post(
       const team = access.team(teamId, "team.operate");
       orgId = team.orgId;
       const projectName = body.projectName ? valid(cleanName(body.projectName), "project").name : name;
-      project = { create: { name: projectName, team_id: team.id, user_id: req.userId! } };
+      project = { create: { name: projectName, team_id: team.id } };
     }
 
     const count = await prismaClient.website.count({ where: { project: { team: { org_id: orgId } } } });
@@ -132,7 +132,7 @@ websitesRouter.post(
     // Its secrets are sealed for this id, so it is chosen here.
     const id = randomUUID();
     const website = await prismaClient.website.create({
-      data: { id, name, ...toRow(id, spec, schedule), user: { connect: { id: req.userId! } }, project },
+      data: { id, name, ...toRow(id, spec, schedule), project },
       select: PLAIN,
     });
     invalidate(orgId);
@@ -187,7 +187,7 @@ websitesRouter.post(
     } else {
       // A new project belongs to the team of the first monitor.
       const { name } = valid(cleanName(body.projectName), "project");
-      const created = await prismaClient.project.create({ data: { name, team_id: teams[0]!.id, user_id: req.userId! } });
+      const created = await prismaClient.project.create({ data: { name, team_id: teams[0]!.id } });
       target = { id: created.id, teamId: teams[0]!.id };
     }
     await leaveOtherPages(ids, target.teamId);

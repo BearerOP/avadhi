@@ -1,3 +1,4 @@
+import { MAX_MEMBERS } from "../../utils/limits";
 import { Router } from "express";
 import { prismaClient } from "store/client";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
@@ -46,6 +47,8 @@ invitationsRouter.post(
       // Deleting it is what takes the place, so a link works once.
       const { count } = await tx.invitation.deleteMany({ where: { id: invitation.id, tokenHash: invitation.tokenHash } });
       if (count === 0) throw new HttpError(404, "This invitation was already used");
+      const people = await tx.orgMember.count({ where: { org_id: invitation.org_id, user_id: { not: req.userId! } } });
+      if (people >= MAX_MEMBERS) throw new HttpError(409, `This organization is full: it can have up to ${MAX_MEMBERS} people`);
       await tx.orgMember.upsert({
         where: { org_id_user_id: { org_id: invitation.org_id, user_id: req.userId! } },
         update: {},

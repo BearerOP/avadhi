@@ -284,8 +284,8 @@ describe("several at once", () => {
     const teamA = (await db.project.findUniqueOrThrow({ where: { id: a.project_id } })).team_id!;
     const orgRow = await db.organization.findUniqueOrThrow({ where: { slug: org } });
     const teamB = await db.team.create({ data: { name: "Other", org_id: orgRow.id } });
-    const there = await db.project.create({ data: { name: "There", team_id: teamB.id, user_id: owner.id } });
-    const page = await db.statusPage.create({ data: { slug: `bulk-${RUN}`, title: "P", team_id: teamA, user_id: owner.id, services: { create: { website_id: a.id, position: 0 } } } });
+    const there = await db.project.create({ data: { name: "There", team_id: teamB.id } });
+    const page = await db.statusPage.create({ data: { slug: `bulk-${RUN}`, title: "P", team_id: teamA, services: { create: { website_id: a.id, position: 0 } } } });
     expect((await bulk([a.id], { action: "move", projectId: there.id })).status).toBe(200);
     expect(await db.statusPageService.count({ where: { status_page_id: page.id } })).toBe(0);
   });
@@ -309,7 +309,7 @@ describe("a status page", () => {
     const a = (await add({ name: "Resting", url: at("/") })).data;
     const team_id = (await db.project.findUniqueOrThrow({ where: { id: a.project_id } })).team_id!;
     const slug = `rest-${RUN}`;
-    await db.statusPage.create({ data: { slug, title: "P", team_id, user_id: owner.id, services: { create: { website_id: a.id, position: 0 } } } });
+    await db.statusPage.create({ data: { slug, title: "P", team_id, services: { create: { website_id: a.id, position: 0 } } } });
     expect((await getPublicStatusPage(slug))?.overall).toBe("pending");
     await call(owner, "PUT", `/website/${a.id}/paused`, { paused: true });
     expect(await getPublicStatusPage(slug)).toMatchObject({ overall: "paused", services: [{ status: "paused" }] });

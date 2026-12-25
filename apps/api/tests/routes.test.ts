@@ -228,3 +228,40 @@ test("the old open sign-up routes are gone", async () => {
     expect((await call(null, method, path, method === "POST" ? {} : undefined)).status).toBe(404);
   }
 });
+
+describe("an organization as a whole", () => {
+  test("is exported by who manages it, without anything secret", async () => {
+    const boss = await person("exporter");
+    const slug = (await call(boss, "POST", "/org", { name: "Export" })).data.slug;
+    const teamId = (await call(boss, "GET", "/org")).data[0].teams[0].id;
+    await call(boss, "POST", "/website", { name: "Api", url: "https://example.com", teamId, auth: { user: "ann", password: "hunter2" }, headers: [{ name: "X-Key", value: "s3cret" }] });
+    await call(boss, "POST", `/team/${teamId}/channels`, { kind: "WEBHOOK", name: "ops", url: "http://127.0.0.1:9/hidden-path" });
+    const answer = await call(boss, "GET", `/org/${slug}/export`);
+    expect(answer.status).toBe(200);
+    expect(answer.data).toMatchObject({ organization: { slug }, monitors: [{ name: "Api", authUser: "ann", headers: ["X-Key"] }], teams: [{ channels: [{ name: "ops" }] }] });
+    expect(answer.data.monitors[0].days.length).toBe(90);
+    const text = JSON.stringify(answer.data);
+    for (const hidden of ["hunter2", "s3cret", "hidden-path", "authSecret", "token", "Token"]) expect([hidden, text.includes(hidden)]).toEqual([hidden, false]);
+    expect((await call(p.lead, "GET", `/org/${org}/export`)).status).toBe(403);
+    expect((await call(p.outsider, "GET", `/org/${org}/export`)).status).toBe(404);
+  });
+
+  test("is deleted by an owner who types its name, with everything in it", async () => {
+    const boss = await person("deleter");
+    const slug = (await call(boss, "POST", "/org", { name: "Short lived" })).data.slug;
+    const teamId = (await call(boss, "GET", "/org")).data[0].teams[0].id;
+    const site = (await call(boss, "POST", "/website", { name: "Gone", url: "https://example.com", teamId })).data.id;
+    await db.incident.create({ data: { website_id: site, ackToken: `del-${Date.now()}` } });
+    expect((await call(boss, "DELETE", `/org/${slug}`, { name: "short" })).status).toBe(400);
+    expect((await call(p.outsider, "DELETE", `/org/${slug}`, { name: "Short lived" })).status).toBe(404);
+    expect((await call(p.admin, "DELETE", `/org/${org}`, { name: "Acme & Söhne" })).status).toBe(403);
+    expect((await call(boss, "DELETE", `/org/${slug}`, { name: "Short lived" })).status).toBe(200);
+    expect(await Promise.all([db.website.count({ where: { id: site } }), db.team.count({ where: { id: teamId } }), db.incident.count({ where: { website_id: site } })])).toEqual([0, 0, 0]);
+    expect((await call(boss, "GET", "/org")).data).toEqual([]);
+  });
+
+  test("shows its usage to everyone in it, and to nobody else", async () => {
+    expect((await call(p.viewer, "GET", `/org/${org}/usage`)).data.monitors).toMatchObject({ limit: 50 });
+    expect((await call(p.outsider, "GET", `/org/${org}/usage`)).status).toBe(404);
+  });
+});

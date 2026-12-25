@@ -294,3 +294,54 @@ test("certificates are warned about at 14, 7 and 1 days, once each, and afresh a
   expect(await left(89)).toEqual([]);
   expect(await left(13)).toEqual(says("13 days"));
 });
+
+describe("the daily limit of emails", () => {
+  const sentToday = (sent: number) => {
+    const day = new Date(new Date().toISOString().slice(0, 10));
+    return db.mailCount.upsert({ where: { org_id_day: { org_id: orgId, day } }, update: { sent }, create: { org_id: orgId, day, sent } });
+  };
+  const count = async () => (await db.mailCount.findFirst({ where: { org_id: orgId } }))!.sent;
+  beforeEach(() => {
+    process.env.MAILS_PER_ORG_A_DAY = "10";
+    process.env.MAILS_A_DAY = "100000";
+  });
+  afterAll(async () => {
+    delete process.env.MAILS_PER_ORG_A_DAY;
+    delete process.env.MAILS_A_DAY;
+    await sentToday(0);
+  });
+
+  test("keeps the last fifth for outages", async () => {
+    await sentToday(8);
+    await report("down");
+    expect(told()).toEqual([p.lead.email, p.responder.email].sort());
+    expect(await count()).toBe(10);
+    mails.length = 0;
+    await sentToday(8);
+    // That it is over can wait for the page; that it is down cannot.
+    await report("up");
+    expect(told()).toEqual([]);
+    expect((await incident()).events.map((event) => event.kind)).toEqual(["opened", "told", "resolved", "failed"]);
+  });
+
+  test("never goes over, however many are sent at once, and says so", async () => {
+    await sentToday(9);
+    await report("down");
+    expect(mails.length).toBe(1);
+    expect(await count()).toBe(10);
+    expect((await incident()).events.at(-1)).toMatchObject({ kind: "failed" });
+    expect((await call(p.viewer, "GET", `/org/${org}/usage`)).data.emails).toEqual({ used: 10, limit: 10 });
+  });
+
+  test("still lets channels through, and stops at the account's own limit", async () => {
+    await sentToday(0);
+    process.env.MAILS_A_DAY = "1";
+    await sentToday(1);
+    const channel = (await addChannel("WEBHOOK", "/limit")).data;
+    const id = channel.id ?? channel.channel?.id;
+    await setLevels([{ afterMinutes: 0, emails: ["x@example.test"], channels: [id] }]);
+    await report("down");
+    expect(mails.length).toBe(0);
+    expect(posts.length).toBe(1);
+  });
+});

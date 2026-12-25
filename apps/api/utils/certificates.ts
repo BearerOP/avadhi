@@ -1,5 +1,6 @@
 import { prismaClient } from "store/client";
 import { tell } from "./escalation";
+import { forgetMails } from "./mail-limit";
 import { alertContext, policyFor, resolveStep, wholeTeam } from "./policy";
 
 // Certificates that are about to expire. The checks note each one's date; here
@@ -9,6 +10,7 @@ const DAY_MS = 86_400_000;
 const WARN_DAYS = [1, 7, 14] as const;
 
 export async function warnCertificates(now = new Date()) {
+  await forgetMails();
   const first = new Date(now.getTime() + WARN_DAYS.at(-1)! * DAY_MS);
   // Renewed: the next one is warned about from the start.
   await prismaClient.website.updateMany({ where: { certWarned: { not: null }, certExpiresAt: { gt: first } }, data: { certWarned: null } });
@@ -27,7 +29,7 @@ export async function warnCertificates(now = new Date()) {
 
     const [level] = policyFor(website.project).steps;
     const targets = level ? resolveStep(level, team) : [];
-    const failed = await tell(targets.length > 0 ? targets : wholeTeam(team), {
+    const failed = await tell(team.organization.id, targets.length > 0 ? targets : wholeTeam(team), {
       kind: "certificate",
       org: team.organization.slug,
       monitor: { id: website.id, name: website.name, url: website.url, project: website.project!.name },

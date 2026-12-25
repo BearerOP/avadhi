@@ -1,3 +1,4 @@
+import { MAX_PAGES } from "../../utils/limits";
 import { Router } from "express";
 import { prismaClient } from "store/client";
 import { nextAuthSessionAuth } from "../../middlewares/nextauth";
@@ -12,7 +13,6 @@ import { cleanName, cleanSlug } from "../../utils/validate";
 
 const statusPagesRouter = Router();
 
-const MAX_PAGES = 10;
 const MAX_SERVICES_PER_PAGE = 30;
 const MAX_DESCRIPTION = 200;
 
@@ -194,7 +194,6 @@ statusPagesRouter.post(
           title: input.title!,
           slug: input.slug!,
           description: input.description ?? null,
-          user_id: req.userId!,
           team_id: team.id,
           services: {
             create: input.services!.map((service, position) => ({ website_id: service.websiteId, label: service.label, position })),
