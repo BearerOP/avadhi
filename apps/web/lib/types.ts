@@ -68,7 +68,8 @@ export function groupByProject(overview: Overview): ProjectGroup[] {
   }
   return [...groups.values()]
     .filter((group) => group.services.length > 0)
-    .map((group) => ({ ...group, single: group.services.length === 1 && group.services[0]!.name === group.project.name }));
+    // Paused, it keeps its own heading: that is where it is resumed.
+    .map((group) => ({ ...group, single: group.services.length === 1 && !group.project.paused && group.services[0]!.name === group.project.name }));
 }
 
 export interface StatusPageDto {

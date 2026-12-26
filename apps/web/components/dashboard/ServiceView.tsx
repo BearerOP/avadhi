@@ -5,26 +5,26 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bell, BellRing, Download, ExternalLink, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useApi, useNow, useOverview, useRefreshLists, useServiceDetail } from "../../lib/use-data";
 import { useOrgPath } from "../../lib/org";
 import EscalationDialog from "./EscalationDialog";
 import TestAlert from "../alerts/TestAlert";
 import type { LevelWho } from "../../lib/alerts";
 import { send } from "../../lib/api";
-import { formatDateTime, formatDuration, formatMs, formatPercent, hostOf, timeAgo } from "../../lib/format";
+import { formatDateTime, formatDuration, formatMs, formatPercent } from "../../lib/format";
 import { RANGE_KEYS, type CheckRow, type Incident, type RangeKey } from "../../lib/types";
-import { everyText, isHttp, kindOf } from "../../lib/monitor";
-import { StatusDot, STATE_LABEL } from "../uptime/Status";
+import { isHttp } from "../../lib/monitor";
+import { nextStep, testedKey } from "../../lib/next-step";
+import { StatusDot } from "../uptime/Status";
 import UptimeBars from "../uptime/UptimeBars";
 import EmptyState from "../app/EmptyState";
 import Page from "../app/Page";
-import Menu from "../ui/Menu";
 import { Segmented } from "../ui/controls";
 import { button, small } from "../ui/styles";
 import ConfirmDialog from "./ConfirmDialog";
 import SitePreview from "./SitePreview";
 import PageOutline from "./PageOutline";
+import MonitorHead, { rememberStep, type MonitorActions } from "./MonitorHead";
 
 // The chart brings a drawing library and shaders of its own: they load with it,
 // after the figures, into a space of the same height.
@@ -59,6 +59,7 @@ export default function ServiceView({ id }: { id: string }) {
   const [testing, setTesting] = useState(false);
   // The stored incident: who has been told so far, and whether someone is on it.
   const alerting = useApi<OpenIncident>(`/website/${id}/incident`, { refreshInterval: 30_000 });
+  const [busy, setBusy] = useState(false);
   const [allChecks, setAllChecks] = useState(false);
 
   if (!data || deleted) {
@@ -96,14 +97,67 @@ export default function ServiceView({ id }: { id: string }) {
   const { service, stats, incidents, checks, series, previous, canOperate } = data;
   // While another range loads, the previous one is still on screen.
   const stale = data.range !== range;
-  const ongoing = incidents.find((incident) => incident.resolvedAt === null);
   const shownChecks = allChecks ? checks : checks.slice(0, 12);
 
-  const projectName = overview?.projects?.find((project) => project.id === service.projectId)?.name;
+  const project = overview?.projects?.find((entry) => entry.id === service.projectId);
+
+  /** Says what happened, and brings the lists up to date. */
+  const change = async (method: "PUT" | "POST", to: string, body: object | undefined, done: string) => {
+    setBusy(true);
+    try {
+      await send(method, to, body);
+      toast.success(done);
+      await refreshLists();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const levels = alerting.data?.who;
+  // Unknown while it loads. If it cannot be loaded, the page goes on without it.
+  const running = alerting.data ? alerting.data.open : alerting.error ? null : undefined;
+  const pausedProject = project?.paused
+    ? {
+        name: project.name,
+        // One that was paused by itself stays paused.
+        others: overview?.services.filter((other) => other.projectId === project.id && other.id !== service.id && other.paused?.by === "project").length ?? 0,
+      } : null;
+  const step = nextStep({ service, teamId: data.team.id, canOperate, now, pausedProject, levels, open: running });
+  const actions: MonitorActions = {
+    refresh: async () => {
+      await Promise.all([mutate(), alerting.mutate()]);
+      toast.success("Up to date");
+    },
+    ...(checks.length > 0 && { download: () => downloadCsv(service.name, checks) }),
+    incidents: () => {
+      // The count is of 30 days, so the list it leads to has to reach as far.
+      if (service.incidents30d > incidents.length && (range === "24h" || range === "7d")) setRange("30d");
+      toIncidents();
+    },
+    ...(service.status === "down" && running && { incident: path(`/incidents/${running.id}`) }),
+    ...(canOperate && {
+      ...(service.projectId && { alerts: () => setAlerts(true) }),
+      test: () => setTesting(true),
+      // With nobody to tell there is nothing to test.
+      untestable: !levels?.some((level) => level.who.length > 0),
+      ...(!service.paused && { pause: () => change("PUT", `/website/${service.id}/paused`, { paused: true }, "Paused. It is not checked and alerts nobody.") }),
+      ...(service.paused?.by === "monitor" && {
+        resume: () => change("PUT", `/website/${service.id}/paused`, { paused: false }, pausedProject ? `Resumed, but ${pausedProject.name} is still paused` : "Monitored again"),
+      }),
+      ...(service.paused?.by === "project" && {
+        resumeProject: () => change("PUT", `/project/${service.projectId}/paused`, { paused: false }, `${project?.name ?? "The project"} is monitored again`),
+      }),
+      ...(running && !running.acknowledgedAt && { acknowledge: () => change("POST", `/incident/${running.id}/ack`, undefined, "Acknowledged. It will not be escalated further.") }),
+      configure: path(`/m/${service.id}/edit`),
+      remove: () => setDeleting(true),
+    }),
+  };
 
   return (
     <Shell
-      project={projectName && projectName !== service.name ? { id: service.projectId!, name: projectName } : undefined}
+      project={project && project.name !== service.name ? project : undefined}
       title={
         <>
           <StatusDot state={service.status} pulse />
@@ -112,130 +166,9 @@ export default function ServiceView({ id }: { id: string }) {
           </span>
         </>
       }
-      actions={
-        <>
-          {service.projectId && canOperate && (
-            <IconButton label="Alerts and escalation" onClick={() => setAlerts(true)}>
-              <Bell />
-            </IconButton>
-          )}
-          {canOperate && service.paused?.by !== "project" && (
-            <IconButton
-              label={service.paused ? "Resume" : "Pause"}
-              onClick={async () => {
-                try {
-                  await send("PUT", `/website/${service.id}/paused`, { paused: !service.paused });
-                  toast.success(service.paused ? "Monitored again" : "Paused. It is not checked and alerts nobody.");
-                  await refreshLists();
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
-                }
-              }}
-            >
-              {service.paused ? <Play /> : <Pause />}
-            </IconButton>
-          )}
-          {canOperate && (
-            <IconButton label="Edit" onClick={() => router.push(path(`/m/${service.id}/edit`))}>
-              <Pencil />
-            </IconButton>
-          )}
-          <Menu
-            label="More"
-            align="end"
-            className={ICON}
-            items={[
-              {
-                label: "Refresh",
-                icon: <RefreshCw />,
-                onSelect: async () => {
-                  await mutate();
-                  toast.success("Up to date");
-                },
-              },
-              ...(checks.length ? [{ label: "Download recent checks", icon: <Download />, onSelect: () => downloadCsv(service.name, checks) }] : []),
-              ...(canOperate && alerting.data?.who ? [{ label: "Send a test alert", icon: <BellRing />, onSelect: () => setTesting(true) }] : []),
-              ...(canOperate ? [{ label: "Delete monitor", icon: <Trash2 />, danger: true, separated: true, onSelect: () => setDeleting(true) }] : []),
-            ]}
-          >
-            <MoreHorizontal />
-          </Menu>
-        </>
-      }
     >
       <section id="overview" data-outline="Overview">
-      <p className="flex max-w-full flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground">
-        {isHttp(service.type) ? (
-          <a href={service.url} target="_blank" rel="noreferrer" title={service.url} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md text-foreground outline-none transition-colors hover:text-brand-strong focus-visible:ring-2 focus-visible:ring-brand/50">
-            <span className="truncate">{hostOf(service.url)}</span>
-            <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
-          </a>
-        ) : (
-          <span className="truncate text-foreground">{hostOf(service.url)}</span>
-        )}
-        <span>
-          · {kindOf(service.type)}, {everyText(service.intervalSeconds)}
-        </span>
-      </p>
-
-      <p
-        className={`mt-4 rounded-xl border px-4 py-3 text-sm ${
-          service.status === "down"
-            ? "border-red-500/30 bg-red-500/[0.06] text-foreground"
-            : "border-border bg-surface text-muted-foreground"
-        }`}
-      >
-        <span className="font-medium text-foreground">{service.confirming ? "Checking again" : STATE_LABEL[service.status]}</span>
-        {service.status === "down" && (
-          <>
-            {ongoing && now ? ` for ${formatDuration(now - new Date(ongoing.startedAt).getTime())}` : ""}
-            {` · ${service.lastError || "It does not answer"}`}
-          </>
-        )}
-        {service.confirming
-          ? ` · the last check failed: ${service.lastError || "it did not answer"}`
-          : service.status === "up" && ` · answered ${service.lastStatusCode ? `${service.lastStatusCode} ` : ""}in ${formatMs(service.lastResponseMs)}`}
-        {service.paused && now ? ` ${service.paused.by === "project" ? "with its project " : ""}${timeAgo(service.paused.since, now)}. It is not checked and alerts nobody` : ""}
-        {service.status === "pending"
-          ? ". The first check runs in a few seconds."
-          : now
-            ? ` · checked ${timeAgo(service.lastCheckedAt, now)}`
-            : ""}
-      </p>
-
-      {service.status === "down" && alerting.data?.open && (
-        <div className="mt-2 flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-border bg-surface px-4 py-2 text-sm">
-          <p className="text-muted-foreground">
-            <span className="font-medium text-foreground">
-              Level {Math.max(1, alerting.data.open.level)} of {Math.max(alerting.data.levels, alerting.data.open.level)}
-            </span>
-            {` · ${alerting.data.open.notified} told`}
-            {alerting.data.open.acknowledgedAt ? ` · ${alerting.data.open.acknowledgedBy ?? "someone"} is on it` : ""}
-          </p>
-          <div className="flex gap-2">
-          <Link href={path(`/incidents/${alerting.data.open.id}`)} className={`${button.ghost} ${small}`}>
-            View incident
-          </Link>
-          {canOperate && !alerting.data.open.acknowledgedAt && (
-            <button
-              type="button"
-              className={`${button.secondary} ${small}`}
-              onClick={async () => {
-                try {
-                  await send("POST", `/incident/${alerting.data!.open!.id}/ack`);
-                  toast.success("Acknowledged. It will not be escalated further.");
-                  await refreshLists();
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "Something went wrong. Try again.");
-                }
-              }}
-            >
-              Acknowledge
-            </button>
-          )}
-          </div>
-        </div>
-      )}
+      <MonitorHead service={service} now={now} step={step} actions={actions} busy={busy} />
 
       {isHttp(service.type) && <SitePreview id={service.id} url={service.url} />}
 
@@ -327,8 +260,16 @@ export default function ServiceView({ id }: { id: string }) {
         )}
       </Section>
 
-      <EscalationDialog projectId={alerts ? service.projectId : null} onClose={() => setAlerts(false)} />
-      {alerting.data?.who && <TestAlert open={testing} onClose={() => setTesting(false)} monitor={service} levels={alerting.data.who} />}
+
+      <EscalationDialog
+        projectId={alerts ? service.projectId : null}
+        onClose={() => {
+          setAlerts(false);
+          // Who is told may have changed.
+          void alerting.mutate();
+        }}
+      />
+      {alerting.data?.who && <TestAlert open={testing} onClose={() => setTesting(false)} monitor={service} levels={alerting.data.who} onSent={() => rememberStep(testedKey(data.team.id, alerting.data!.who))} />}
       <ConfirmDialog
         open={deleting}
         onClose={() => setDeleting(false)}
@@ -347,10 +288,10 @@ export default function ServiceView({ id }: { id: string }) {
   );
 }
 
-function Shell({ title = "Monitor", project, actions, children }: { title?: React.ReactNode; project?: { id: string; name: string }; actions?: React.ReactNode; children: React.ReactNode }) {
+function Shell({ title = "Monitor", project, children }: { title?: React.ReactNode; project?: { id: string; name: string }; children: React.ReactNode }) {
   const path = useOrgPath();
   return (
-    <Page title={title} crumbs={[{ label: "Monitors", href: path() }, ...(project ? [{ label: project.name, href: path(`?project=${project.id}`) }] : [])]} actions={actions}>
+    <Page title={title} crumbs={[{ label: "Monitors", href: path() }, ...(project ? [{ label: project.name, href: path(`?project=${project.id}`) }] : [])]}>
       {children}
       <PageOutline />
     </Page>
@@ -387,23 +328,6 @@ interface OpenIncident {
   open: { id: string; startedAt: string; acknowledgedAt: string | null; acknowledgedBy: string | null; level: number; notified: number } | null;
 }
 
-const ICON =
-  "relative grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-[background-color,color,scale] duration-150 after:absolute after:-inset-1 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 max-md:size-9 [&_svg]:size-4";
-
-function IconButton({ label, children, ...props }: { label: string; children: React.ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      className={ICON}
-      {...props}
-    >
-      {children}
-    </button>
-  );
-}
-
 function IncidentRow({ incident, now }: { incident: Incident; now: number }) {
   const path = useOrgPath();
   const started = new Date(incident.startedAt).getTime();
@@ -435,8 +359,12 @@ function IncidentRow({ incident, now }: { incident: Incident; now: number }) {
 function ViewSkeleton() {
   return (
     <div className="animate-pulse">
-      <div className="h-5 w-56 rounded bg-foreground/10" />
-      <div className="mt-4 h-[46px] rounded-xl bg-foreground/[0.05]" />
+      <div className="ml-8">
+        <div className="my-1.5 h-6 w-44 rounded bg-foreground/10" />
+        <div className="mt-2.5 h-3.5 w-72 max-w-full rounded bg-foreground/[0.07]" />
+      </div>
+      <div className="mt-6 h-34 rounded-xl bg-foreground/[0.05] md:h-9 md:w-[34rem]" />
+      <div className="mt-5 h-24 rounded-xl bg-foreground/[0.05]" />
       <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
         {Array.from({ length: 6 }, (_, index) => (
           <div key={index}>
@@ -474,3 +402,13 @@ function downloadCsv(name: string, checks: CheckRow[]) {
   URL.revokeObjectURL(link.href);
 }
 
+
+/** Down to the list of incidents on this page, with the focus. */
+function toIncidents() {
+  const list = document.getElementById("incidents");
+  if (!list) return;
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  list.scrollIntoView({ behavior: still ? "instant" : "smooth" });
+  list.tabIndex = -1;
+  list.focus({ preventScroll: true });
+}

@@ -50,7 +50,7 @@ export function EditMonitor({ id }: { id: string }) {
   // Always fresh: a saved copy could put old settings back.
   const settings = useApi<MonitorSettings>(`/website/${id}/settings`, { revalidateOnFocus: false, revalidateOnReconnect: false, dedupingInterval: 0 });
   return (
-    <Shell title="Edit monitor" back={`/m/${id}`} backLabel={settings.data?.name ?? "Monitor"}>
+    <Shell title="Configure monitor" back={`/m/${id}`} backLabel={settings.data?.name ?? "Monitor"}>
       {!overview || !settings.data || settings.isValidating ? (
         <Waiting error={(settings.error ?? error)?.message} />
       ) : (

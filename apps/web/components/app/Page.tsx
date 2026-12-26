@@ -25,12 +25,13 @@ export default function Page({ title, crumbs = [], note, actions, body = "wide",
     <main className="flex w-full min-w-0 flex-1 flex-col">
       <header className="z-20 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-[var(--page)] px-4 py-2 md:sticky md:top-2 md:h-12 md:flex-nowrap md:rounded-t-xl md:px-6 md:py-0">
         <div className="flex min-w-0 flex-1 basis-40 items-center gap-1.5 text-sm">
-          {crumbs.map((crumb) => (
+          {crumbs.map((crumb, index) => (
             <span key={crumb.href} className="contents">
               <Link
                 href={crumb.href}
                 title={crumb.label}
-                className="relative max-w-40 shrink-0 truncate rounded-md text-muted-foreground outline-none transition-colors duration-150 after:absolute after:-inset-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50"
+                // The first, and any other short one, stays whole. What follows gives way before the title does.
+                className={`relative max-w-40 ${index === 0 || crumb.label.length < 8 ? "shrink-0" : "min-w-12 shrink-[4]"} truncate rounded-md text-muted-foreground outline-none transition-colors duration-150 after:absolute after:-inset-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50`}
               >
                 {crumb.label}
               </Link>

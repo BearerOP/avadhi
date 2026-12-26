@@ -16,10 +16,11 @@ interface Props {
   onClose: () => void;
   monitor: { id: string; name: string };
   levels: LevelWho[];
+  onSent?: () => void;
 }
 
 /** Shows who a test would reach before it is sent. */
-export default function TestAlert({ open, onClose, monitor, levels }: Props) {
+export default function TestAlert({ open, onClose, monitor, levels, onSent }: Props) {
   const router = useRouter();
   const path = useOrgPath();
   const [busy, setBusy] = useState(false);
@@ -35,6 +36,7 @@ export default function TestAlert({ open, onClose, monitor, levels }: Props) {
     try {
       const { id } = await send<{ id: string }>("POST", `/website/${monitor.id}/test-alert`);
       toast.success("Test alert sent");
+      onSent?.();
       onClose();
       router.push(path(`/incidents/${id}`));
     } catch (error) {
