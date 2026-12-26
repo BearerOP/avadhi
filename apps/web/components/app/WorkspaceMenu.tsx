@@ -1,9 +1,8 @@
 "use client";
 
-import { signOut } from "next-auth/react";
-import { Check, ChevronDown, LogOut, Plus, Settings, UserPlus } from "lucide-react";
-import { clearSavedData } from "../../lib/data-cache";
+import { Check, ChevronDown, Plus, Settings, UserPlus } from "lucide-react";
 import { useOrgPath, useOrgSlug, useOrgs } from "../../lib/org";
+import { accountItems } from "../layout/UserMenu";
 import Menu from "../ui/Menu";
 
 export const Monogram = ({ name, className = "" }: { name: string; className?: string }) => (
@@ -46,16 +45,7 @@ export default function WorkspaceMenu() {
           separated: index === 0,
         })),
         { key: "new-organization", label: "New organization", href: "/setup", icon: <Plus /> },
-        {
-          key: "log-out",
-          label: "Log out",
-          icon: <LogOut />,
-          separated: true,
-          onSelect: () => {
-            clearSavedData();
-            void signOut({ callbackUrl: "/" });
-          },
-        },
+        ...accountItems(),
       ]}
     >
       <Monogram name={current.name} />

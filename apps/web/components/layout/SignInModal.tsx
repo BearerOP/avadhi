@@ -10,6 +10,8 @@ interface SignInModalProps {
   isOpen: boolean;
   onClose: () => void;
   returnTo: string;
+  /** Have the provider ask which account to use. */
+  choose?: boolean;
 }
 
 // Sits on the button's top edge, so it never competes with the label for
@@ -22,10 +24,12 @@ function LastUsed() {
   );
 }
 
-export default function SignInModal({ isOpen, onClose, returnTo }: SignInModalProps) {
+export default function SignInModal({ isOpen, onClose, returnTo, choose = false }: SignInModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
   // Read each time the modal opens. It is only ever open in the browser.
   const lastProvider = useMemo(() => (isOpen ? getLastProvider() : null), [isOpen]);
+
+  const prompt = choose ? { prompt: 'select_account' } : undefined;
 
   // Handle outside click
   useEffect(() => {
@@ -90,9 +94,9 @@ export default function SignInModal({ isOpen, onClose, returnTo }: SignInModalPr
             <div className="flex flex-col gap-6">
               {/* Header */}
               <div className="flex flex-col gap-2 pr-8">
-                <h2 className="text-xl font-semibold text-foreground">Sign in to Avadhi</h2>
+                <h2 className="text-xl font-semibold text-foreground">{choose ? 'Switch account' : 'Sign in to Avadhi'}</h2>
                 <p className="text-sm text-muted-foreground">
-                  Your monitors, teams and alerts are kept in your account.
+                  {choose ? 'You are logged out. Sign in with the account you want to use.' : 'Your monitors, teams and alerts are kept in your account.'}
                 </p>
               </div>
 
@@ -103,7 +107,7 @@ export default function SignInModal({ isOpen, onClose, returnTo }: SignInModalPr
                   className="relative flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-border text-sm font-medium text-foreground outline-none transition-[background-color,scale] duration-150 hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-brand/50 active:scale-[0.98]"
                   onClick={() => {
                     rememberSignInStarted('google');
-                    signIn('google', { callbackUrl: returnTo });
+                    signIn('google', { callbackUrl: returnTo }, prompt);
                   }}
                 >
                   {lastProvider === 'google' && <LastUsed />}
@@ -133,7 +137,7 @@ export default function SignInModal({ isOpen, onClose, returnTo }: SignInModalPr
                   className="relative flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-border text-sm font-medium text-foreground outline-none transition-[background-color,scale] duration-150 hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-brand/50 active:scale-[0.98]"
                   onClick={() => {
                     rememberSignInStarted('github');
-                    signIn('github', { callbackUrl: returnTo });
+                    signIn('github', { callbackUrl: returnTo }, prompt);
                   }}
                 >
                   {lastProvider === 'github' && <LastUsed />}

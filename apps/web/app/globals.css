@@ -237,6 +237,104 @@ dialog.av-dialog[open]::backdrop {
   }
 }
 
+/*
+ * The search. It grows out of the button that opens it (its middle is set as
+ * the transform origin by the component) and goes back there, faster.
+ */
+dialog.av-command {
+  opacity: 0;
+  transform: scale(0.9);
+  pointer-events: none;
+  transition:
+    opacity 120ms ease-out,
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    overlay 140ms allow-discrete,
+    display 140ms allow-discrete;
+}
+
+dialog.av-command[open] {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition-duration: 160ms, 220ms, 220ms, 220ms;
+}
+
+@starting-style {
+  dialog.av-command[open] {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+dialog.av-command::backdrop {
+  background: color-mix(in oklab, var(--page) 72%, transparent);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition:
+    opacity 140ms ease-out,
+    overlay 140ms allow-discrete,
+    display 140ms allow-discrete;
+}
+
+dialog.av-command[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.av-command[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.av-command,
+  dialog.av-command[open] {
+    transform: none;
+    transition: none;
+  }
+}
+
+/* The name of an icon button. After a neighbour's it is there at once. */
+.av-tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px 8px;
+  overflow: visible;
+  pointer-events: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 20px -8px rgb(0 0 0 / 0.35);
+}
+
+.av-tooltip:popover-open {
+  transition:
+    opacity 120ms ease-out,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .av-tooltip:popover-open {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.av-tooltip[data-warm="true"]:popover-open {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-tooltip:popover-open {
+    transition: none;
+  }
+}
+
 /* The list of a Select: it grows from the edge of the field it hangs on. */
 .av-select {
   position: fixed;
@@ -321,5 +419,50 @@ body:has([data-app-shell]) {
 @media (width < 48rem) {
   [data-app-shell] main {
     padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* The drawing on an empty page: under the pointer its stack fans out with a
+   little give and the mark on the front draws itself again. It closes faster
+   and without the give. */
+.av-fan {
+  transition:
+    translate 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    stroke 260ms ease-out;
+}
+
+.av-mark {
+  transition: stroke 260ms ease-out;
+}
+
+@media (hover: hover) {
+  .group\/empty:hover .av-fan {
+    transition-duration: 520ms, 200ms;
+    transition-timing-function: cubic-bezier(0.34, 1.7, 0.5, 1), ease-out;
+  }
+
+  .group\/empty:hover .av-mark > path {
+    animation: av-draw 560ms cubic-bezier(0.65, 0, 0.35, 1) 60ms backwards;
+  }
+}
+
+@keyframes av-draw {
+  from {
+    stroke-dasharray: 1 1;
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dasharray: 1 1;
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-fan {
+    translate: none !important;
+  }
+
+  .group\/empty .av-mark > path {
+    animation: none !important;
   }
 }

@@ -4,19 +4,24 @@ import { useCallback, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
-import { ChevronDown, ChevronLeft, Search, SquarePen, type LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronsUpDown, Search, SquarePen, type LucideIcon } from "lucide-react";
 import { useOpenIncidents, useOverview } from "../../lib/use-data";
 import { useOrg, useOrgPath } from "../../lib/org";
 import { groupByProject, type ProjectGroup } from "../../lib/types";
 import { NAV } from "../layout/nav-links";
 import ThemeToggle from "../layout/ThemeToggle";
+import UserMenu from "../layout/UserMenu";
 import { sectionsFor } from "../org/sections";
 import Avatar from "../ui/Avatar";
+import Tooltip from "../ui/Tooltip";
 import { StatusDot } from "../uptime/Status";
 import WorkspaceMenu, { Monogram } from "./WorkspaceMenu";
 
 const ITEM =
   "relative flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium text-foreground/75 outline-none transition-colors duration-100 hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 aria-[current=page]:bg-foreground/[0.08] aria-[current=page]:text-foreground";
+// The settings wait at the foot, above the profile. On a phone they are in the bar with the rest.
+const SETTINGS = NAV.find((link) => link.path.startsWith("/settings"))!;
+const PAGES = NAV.filter((link) => link !== SETTINGS);
 const HEADING = "px-2 text-xs font-medium text-muted-foreground";
 export const ICON_BUTTON =
   "relative grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-[background-color,color,scale] duration-150 after:absolute after:-inset-1 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 active:scale-[0.96] [&_svg]:size-4";
@@ -56,13 +61,17 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
             <div className="flex min-w-0 flex-1">
               <WorkspaceMenu />
             </div>
-            <button type="button" className={ICON_BUTTON} aria-label="Search" title="Search (⌘K or Ctrl K)" onClick={onSearch}>
-              <Search />
-            </button>
+            <Tooltip label="Search" keys={["Mod", "K"]}>
+              <button type="button" data-search className={ICON_BUTTON} aria-label="Search" aria-keyshortcuts="Meta+K Control+K" onClick={onSearch}>
+                <Search />
+              </button>
+            </Tooltip>
             {mayAdd && (
-              <Link href={path("/new")} prefetch className={ICON_BUTTON} aria-label="New monitor" title="New monitor (C)">
-                <SquarePen />
-              </Link>
+              <Tooltip label="New monitor" keys={["C"]}>
+                <Link href={path("/new")} prefetch className={ICON_BUTTON} aria-label="New monitor" aria-keyshortcuts="C">
+                  <SquarePen />
+                </Link>
+              </Tooltip>
             )}
           </>
         )}
@@ -72,14 +81,28 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
         {settings ? <SettingsNav rest={rest} /> : <AppNav rest={rest} />}
       </div>
 
-      <div className="flex h-13 shrink-0 items-center gap-2 pb-2 pl-4 pr-2">
+      {!settings && (
+        <nav aria-label="Settings" className="shrink-0 px-2.5 pb-1.5">
+          <ul>
+            <Item href={path(SETTINGS.path)} icon={SETTINGS.icon} current={false}>
+              {SETTINGS.label}
+            </Item>
+          </ul>
+        </nav>
+      )}
+
+      <div className="flex h-13 shrink-0 items-center gap-1 pb-2 pl-2.5 pr-2">
         {session?.user && (
-          <>
+          <UserMenu
+            align="start"
+            name={session.user.name}
+            email={session.user.email}
+            className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 text-left text-[13px] text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 aria-expanded:bg-foreground/[0.06] aria-expanded:text-foreground"
+          >
             <Avatar name={session.user.name} email={session.user.email} image={session.user.image} className="size-6 text-[10px]" />
-            <p className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground" title={session.user.email ?? undefined}>
-              {session.user.name || session.user.email}
-            </p>
-          </>
+            <span className="min-w-0 flex-1 truncate">{session.user.name || session.user.email}</span>
+            <ChevronsUpDown className="size-3.5 shrink-0" aria-hidden="true" />
+          </UserMenu>
         )}
         <ThemeToggle className="ml-auto" />
       </div>
@@ -103,7 +126,7 @@ function AppNav({ rest }: { rest: string }) {
   return (
     <nav aria-label="Main">
       <ul className="space-y-px">
-        {NAV.map((link) => (
+        {PAGES.map((link) => (
           <Item
             key={link.label}
             href={path(link.path)}
@@ -137,7 +160,8 @@ function AppNav({ rest }: { rest: string }) {
               {listed && <ChevronDown className={`size-3 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none ${shut ? "-rotate-90" : ""}`} aria-hidden="true" />}
             </button>
             <div className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${shut ? "grid-rows-[0fr]" : "grid-rows-[1fr]"}`} inert={shut}>
-              <ul className="min-h-0 space-y-px overflow-clip [overflow-clip-margin:2px]">
+              {/* The margin is for focus rings. Folded, it would show the edge of a lit first entry. */}
+              <ul className={`min-h-0 space-y-px overflow-clip ${shut ? "" : "[overflow-clip-margin:2px]"}`}>
                 {team.groups.map((group) => {
                   const down = group.services.some((service) => service.status === "down");
                   const state = down ? "down" : group.services.some((service) => service.status === "up") ? "up" : group.services.every((service) => service.status === "paused") ? "paused" : "pending";

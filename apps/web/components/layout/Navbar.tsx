@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
+import Avatar from "../ui/Avatar";
 import Logo from "./Logo";
 import ThemeToggle from "./ThemeToggle";
 import UserMenu from "./UserMenu";
@@ -52,7 +53,13 @@ export default function Navbar() {
               toggle beside it does not jump when the answer arrives. */}
           <div className="flex h-8 min-w-8 items-center justify-end">
             {signedIn ? (
-              <UserMenu name={session.user?.name} email={session.user?.email} image={session.user?.image} />
+              <UserMenu
+                name={session.user?.name}
+                email={session.user?.email}
+                className="relative rounded-full outline-none ring-offset-2 ring-offset-[var(--page)] transition-[scale,box-shadow] duration-150 after:absolute after:-inset-1 focus-visible:ring-2 focus-visible:ring-brand/60 active:scale-95"
+              >
+                <Avatar name={session.user?.name} email={session.user?.email} image={session.user?.image} />
+              </UserMenu>
             ) : status === "unauthenticated" ? (
               <button type="button" onClick={() => openSignIn()} className={`${button.primary} h-8 px-3.5`}>
                 Sign in

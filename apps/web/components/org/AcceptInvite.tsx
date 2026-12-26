@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { ApiError, api, send } from "../../lib/api";
-import { clearSavedData } from "../../lib/data-cache";
+import { switchAccount } from "../../lib/sign-out";
 import { orgRoleName, teamRoleName, useOrgs, type OrgRole, type TeamRole } from "../../lib/org";
 import { useSignIn } from "../../providers/sign-in";
 import { BusyLabel } from "../ui/controls";
@@ -83,10 +83,7 @@ export default function AcceptInvite({ token }: { token: string }) {
             <button
               type="button"
               className={`${button.secondary} h-10 w-full`}
-              onClick={() => {
-                clearSavedData();
-                void signOut({ callbackUrl: window.location.href });
-              }}
+              onClick={() => void switchAccount(window.location.pathname)}
             >
               Sign out and use the other account
             </button>

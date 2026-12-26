@@ -1,57 +1,33 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { signOut } from "next-auth/react";
-import { LogOut } from "lucide-react";
-import Avatar from "../ui/Avatar";
-import { clearSavedData } from "../../lib/data-cache";
+import { ArrowLeftRight, LogOut } from "lucide-react";
+import { logOut, switchAccount } from "../../lib/sign-out";
+import Menu, { type MenuItem } from "../ui/Menu";
 
 interface Props {
   name?: string | null;
   email?: string | null;
-  image?: string | null;
+  align?: "start" | "end";
+  className?: string;
+  children: React.ReactNode;
 }
 
-export default function UserMenu({ name, email, image }: Props) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
+/** The two ways out of an account. */
+export const accountItems = (): MenuItem[] => [
+  { key: "switch-account", label: "Switch account", icon: <ArrowLeftRight />, separated: true, onSelect: () => void switchAccount() },
+  { key: "log-out", label: "Log out", icon: <LogOut />, onSelect: () => void logOut() },
+];
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
+/** Who is signed in, and the ways out. The button is what it is given. */
+export default function UserMenu({ name, email, align = "end", className, children }: Props) {
   return (
-    <div ref={root} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Account"
-        className="relative rounded-full outline-none ring-offset-2 ring-offset-[var(--page)] transition-[scale,box-shadow] duration-150 after:absolute after:-inset-1 focus-visible:ring-2 focus-visible:ring-brand/60 active:scale-95"
-      >
-        <Avatar name={name} email={email} image={image} />
-      </button>
-
-      <div
-        role="menu"
-        data-open={open}
-        className="invisible absolute right-0 top-[calc(100%+8px)] z-50 w-60 origin-top-right scale-[0.97] rounded-xl border border-border bg-surface p-1.5 opacity-0 shadow-lg shadow-black/5 transition-[opacity,scale,visibility] duration-150 ease-out data-[open=true]:visible data-[open=true]:scale-100 data-[open=true]:opacity-100 dark:shadow-black/40"
-      >
-        <div className="px-2.5 pb-2 pt-1.5">
-          <p className="truncate text-sm font-medium text-foreground" title={name ?? undefined}>
+    <Menu
+      label={`Account: ${name || email || "signed in"}`}
+      align={align}
+      className={className}
+      heading={
+        <>
+          <p className="truncate text-sm font-medium" title={name ?? undefined}>
             {name || "Signed in"}
           </p>
           {email && (
@@ -59,21 +35,11 @@ export default function UserMenu({ name, email, image }: Props) {
               {email}
             </p>
           )}
-        </div>
-        <div className="mx-1 mb-1 h-px bg-border" />
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            clearSavedData();
-            signOut({ callbackUrl: "/" });
-          }}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-foreground outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5"
-        >
-          <LogOut className="size-4 text-muted-foreground" />
-          Sign out
-        </button>
-      </div>
-    </div>
+        </>
+      }
+      items={accountItems()}
+    >
+      {children}
+    </Menu>
   );
 }

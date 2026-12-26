@@ -40,7 +40,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <WorkspaceMenu />
         </div>
         <ThemeToggle className="size-10!" />
-        <button type="button" className={`${ICON_BUTTON} size-10!`} aria-label="Search" onClick={() => setSearching(true)}>
+        <button type="button" data-search className={`${ICON_BUTTON} size-10!`} aria-label="Search" onClick={() => setSearching(true)}>
           <Search />
         </button>
         {mayAdd && (
@@ -110,8 +110,9 @@ function useShortcuts(setSearching: (update: (on: boolean) => boolean) => void, 
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable], dialog, [popover]") || document.querySelector(OVERLAY)) return;
       // A field that goes away while someone types, as when what was typed is
-      // added to a list, leaves the next letters to the page. They are no shortcuts.
-      if (typed.current && !typed.current.field.isConnected && Date.now() - typed.current.at < 1_000) {
+      // added to a list or its dialog closes, leaves the next letters to the page. They are no shortcuts.
+      const left = typed.current?.field;
+      if (typed.current && left && (!left.isConnected || left.closest("dialog:not([open])")) && Date.now() - typed.current.at < 1_000) {
         typed.current.at = Date.now();
         return;
       }
