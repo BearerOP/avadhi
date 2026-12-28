@@ -7,23 +7,40 @@ import StartButton from "./StartButton";
 // can quote. One column of text beside its headings, ruled, with no cards:
 // the only framed things are pictures of the product and code to copy.
 
+// The same entrance as the home page's hero: the headline comes in word by
+// word, and the line under it and the buttons follow as their own beats.
+const WORD_MS = 80;
+
 /** The top of a page: what it is about, in one sentence, and the way in. */
 export function DocHeader({ kicker, title, children, second }: { kicker: string; title: string; children: ReactNode; second?: { href: string; label: string } }) {
+  const words = title.split(" ");
+  const after = (words.length + 1) * WORD_MS;
   return (
     <header className="pb-14 pt-14 sm:pb-20 sm:pt-20">
       <p className="av-enter font-mono text-xs uppercase tracking-[0.14em] text-brand">{kicker}</p>
-      <h1 className="av-enter mt-4 max-w-3xl text-balance text-4xl font-semibold leading-[1.08] tracking-tight sm:text-5xl" style={{ animationDelay: "80ms" }}>
-        {title}
+      <h1 className="mt-4 max-w-3xl text-balance text-4xl font-semibold leading-[1.08] tracking-tight sm:text-5xl">
+        {words.map((word, index) => (
+          <span key={index}>
+            <span className="av-enter inline-block" style={{ animationDelay: `${(index + 1) * WORD_MS}ms` }}>
+              {word}
+            </span>
+            {index < words.length - 1 ? " " : null}
+          </span>
+        ))}
       </h1>
-      <p className="av-enter mt-5 max-w-2xl text-pretty text-base text-foreground/75 sm:text-lg" style={{ animationDelay: "160ms" }}>
+      <p className="av-enter mt-5 max-w-2xl text-pretty text-base text-foreground/75 sm:text-lg" style={{ animationDelay: `${after}ms` }}>
         {children}
       </p>
-      <div className="av-enter mt-8 flex flex-wrap items-center gap-3" style={{ animationDelay: "240ms" }}>
-        <StartButton />
+      <div className="mt-8 flex flex-wrap items-center gap-3">
+        <span className="av-enter inline-flex" style={{ animationDelay: `${after + 100}ms` }}>
+          <StartButton />
+        </span>
         {second && (
-          <Link href={second.href} className={`${button.secondary} h-11 px-6 text-[15px]`}>
-            {second.label}
-          </Link>
+          <span className="av-enter inline-flex" style={{ animationDelay: `${after + 200}ms` }}>
+            <Link href={second.href} className={`${button.secondary} h-11 px-6 text-[15px]`}>
+              {second.label}
+            </Link>
+          </span>
         )}
       </div>
     </header>

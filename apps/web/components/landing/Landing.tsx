@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
@@ -22,6 +23,12 @@ export default function Landing() {
   const { openSignIn } = useSignIn();
   const signedIn = status === "authenticated";
 
+  // Someone who is signed in came for their monitors, not for this page.
+  const router = useRouter();
+  useEffect(() => {
+    if (signedIn) router.replace("/dashboard");
+  }, [signedIn, router]);
+
   // The example board is laid down in layers the first time it is on screen.
   const scene = useRef<HTMLDivElement>(null);
   const [sceneIn, setSceneIn] = useState(false);
@@ -39,6 +46,9 @@ export default function Landing() {
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+
+  // Nothing of the landing page lingers while the dashboard opens.
+  if (signedIn) return <main className="flex-1" aria-busy="true" />;
 
   return (
     <main>
