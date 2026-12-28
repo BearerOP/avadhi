@@ -2,7 +2,9 @@
 
 import { usePathname } from "next/navigation";
 import Logo from "./Logo";
+import Link from "next/link";
 import { inApp } from "./nav-links";
+import { SITE_PAGES } from "../../lib/site-pages";
 
 export default function Footer() {
   // An organization's pages have no footer: they are the panel, to its edge.
@@ -14,7 +16,12 @@ export default function Footer() {
           <Logo className="size-4" />
           Avadhi watches your sites and tells the right people.
         </p>
-        <p className="flex items-center gap-4">
+        <p className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {SITE_PAGES.map((page) => (
+            <Link key={page.href} href={page.href} className="transition-colors hover:text-foreground">
+              {page.label}
+            </Link>
+          ))}
           <a
             href="https://github.com/BearerOP/avadhi"
             target="_blank"

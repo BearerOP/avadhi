@@ -8,6 +8,7 @@ import Logo from "./Logo";
 import ThemeToggle from "./ThemeToggle";
 import UserMenu from "./UserMenu";
 import { inApp } from "./nav-links";
+import { SITE_PAGES } from "../../lib/site-pages";
 import { useSignIn } from "../../providers/sign-in";
 import { button } from "../ui/styles";
 
@@ -37,6 +38,20 @@ export default function Navbar() {
           <Logo className="size-6" />
           <span className="text-[15px] font-semibold tracking-tight text-foreground">Avadhi</span>
         </Link>
+
+        {/* A phone has no room for these in the bar: there they are in the footer. */}
+        <div className="hidden items-center md:flex">
+          {SITE_PAGES.map((page) => (
+            <Link
+              key={page.href}
+              href={page.href}
+              aria-current={pathname === page.href ? "page" : undefined}
+              className="whitespace-nowrap rounded-lg px-3 py-1.5 text-sm text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/50 aria-[current=page]:text-foreground"
+            >
+              {page.label}
+            </Link>
+          ))}
+        </div>
 
         {signedIn && (
           <Link
